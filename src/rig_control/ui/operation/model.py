@@ -61,6 +61,10 @@ from rig_control.ui.manual_control.types import PowerSupplyManualSafety
 from rig_control.recipes.execution import RecipeRunner
 
 
+#: Not polled: drawn from the supply's current setpoint and the active area.
+DENSITY_SETPOINT_HISTORY = "current_density_setpoint"
+
+
 @dataclass(frozen=True, slots=True)
 class OperationActionResult:
     succeeded: bool
@@ -1078,8 +1082,14 @@ class OperationViewModel:
         channel: str,
         seconds: int | None,
     ) -> tuple[LiveMeasurementRow, ...]:
-        """``measurement_history_for_period`` in the display units, so graphs match the table."""
+        """``measurement_history_for_period`` in the display units, so graphs match the table.
 
+        ``current_density_setpoint`` is the supply's current setpoint over the
+        entered active area, so it can be drawn against the density drawn.
+        """
+
+        if channel == DENSITY_SETPOINT_HISTORY:
+            return self._density_setpoint_history(device_id, seconds)
         rows = self.measurement_history_for_period(device_id, channel, seconds)
         if not rows:
             return rows
@@ -1092,6 +1102,27 @@ class OperationViewModel:
             else row
             for row in rows
         )
+
+    def _density_setpoint_history(
+        self, device_id: str, seconds: int | None
+    ) -> tuple[LiveMeasurementRow, ...]:
+        if self._cell_area.cm2 is None:
+            return ()
+        unit = self._display_units.density
+        rows = []
+        for row in self.measurement_history_for_period(device_id, "current_limit", seconds):
+            amps = row.value
+            if row.unit != "A" or not isinstance(amps, (int, float)) or isinstance(amps, bool):
+                continue
+            density = self._cell_area.density_for(float(amps))
+            if density is not None:
+                shown = convert(density, DENSITY_UNIT, unit, Quantity.DENSITY)
+                rows.append(replace(row, channel=DENSITY_SETPOINT_HISTORY, value=shown, unit=unit))
+        return tuple(rows)
+
+    def has_density_setpoint_history(self, device_id: str) -> bool:
+        """True when a supply's current setpoint can be drawn as a density."""
+        return self._cell_area.cm2 is not None and (device_id, "current_limit") in self._measurements
 
     def graph_data_snapshot(self, seconds: int | None) -> tuple[GraphDataChannel, ...]:
         """Copy every channel's graph history for a period, in the display units.

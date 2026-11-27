@@ -25,8 +25,14 @@ from rig_control.data.export import (
     LAST_VALUE_CHANNELS,
     _channel_labels,
     annotation_cells,
+    is_detail_channel,
 )
 from rig_control.power_supply_telemetry import state_label
+
+
+#: Changed whenever the column order changes, so a CSV part-written in the
+#: old order is rebuilt rather than appended to.
+COLUMN_ORDER = 2
 
 
 def export_file_stem(directory: str | Path) -> str:
@@ -154,6 +160,8 @@ class IncrementalCsvExporter:
             dirty = state.get("dirty")
             rebuild = (
                 state.get("schema_changed", False)
+                # A CSV begun with another column order must not get rows in this one.
+                or state.get("column_order") != COLUMN_ORDER
                 or not self.path.exists()
                 or self.path.stat().st_size != state.get("csv_size")
                 or (previous is not None and dirty is not None and dirty <= previous)
@@ -184,14 +192,17 @@ class IncrementalCsvExporter:
                     stream.flush()
                     os.fsync(stream.fileno())
             self._save(connection, through=through, dirty=None, schema_changed=False,
+                       column_order=COLUMN_ORDER,
                        csv_size=self.path.stat().st_size, annotations_size=notes_size)
             connection.commit()
         return self.path
 
     @staticmethod
     def signals(connection) -> tuple:
-        return tuple(connection.execute(
-            "SELECT device, channel, unit FROM signals ORDER BY device, channel"
+        """Columns by device and channel, with the seldom-needed ones last."""
+        return tuple(sorted(
+            connection.execute("SELECT device, channel, unit FROM signals"),
+            key=lambda signal: (is_detail_channel(signal[1]), signal[0], signal[1]),
         ))
 
     @staticmethod

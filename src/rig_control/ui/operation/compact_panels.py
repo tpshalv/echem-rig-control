@@ -144,7 +144,13 @@ class QuantityGrid(tk.Frame):
         tk.Frame(self, height=1, background=BORDER_SOFT).grid(
             row=row, column=0, columnspan=span, sticky="ew", padx=6)
         row += 1
+        first_detail = next((line for line in layout.lines if line.detail), None)
         for line in layout.lines:
+            if line is first_detail and line is not layout.lines[0]:
+                tk.Label(self, text="Details", font=CAPTION_FONT, background=PANEL,
+                         foreground=FAINT, anchor="w").grid(
+                    row=row, column=0, columnspan=span, sticky="w", padx=8, pady=(14, 0))
+                row += 1
             self._build_line(line, layout, row)
             row += 1
             tk.Frame(self, height=1, background=SPLITTER).grid(

@@ -134,5 +134,5 @@ def _reading(
 ) -> DeviceMeasurement:
     return DeviceMeasurement(
         channel,
-        Measurement(value, unit, state.timestamp, state.quality),
+        Measurement(value, unit, state.timestamp, state.quality_for(channel)),
     )

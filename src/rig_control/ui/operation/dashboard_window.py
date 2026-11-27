@@ -153,6 +153,74 @@ class DashboardSignal:
         return self.quantity or self.channel.replace("_", " ").capitalize()
 
 
+#: Shown in the four quadrants when the dashboard opens, in this order.
+DEFAULT_PANEL_TITLES = ("Electrical", "Gas flow", "Humidity", "Pressure")
+DENSITY_SETPOINT_CHANNEL = "current_density_setpoint"
+
+
+def _fits(signals: list[DashboardSignal]) -> tuple[DashboardSignal, ...]:
+    """Keep signals in order while the graph allows: two unit scales, eight traces."""
+
+    kept: list[DashboardSignal] = []
+    units: list[str] = []
+    for signal in signals:
+        unit = signal.unit or "value"
+        if unit not in units and len(units) == 2:
+            continue
+        if len(kept) == MAX_TRACES_PER_PANEL:
+            break
+        if unit not in units:
+            units.append(unit)
+        kept.append(signal)
+    return tuple(kept)
+
+
+def default_panel_signals(
+    signals: tuple[DashboardSignal, ...],
+) -> tuple[tuple[DashboardSignal, ...], ...]:
+    """The signals each default quadrant shows, from whatever the rig offers now.
+
+    Electrical: current density drawn and its setpoint, with the measured
+    voltage on the right axis (plain current when no active area is entered).
+    Gas flow: each controller's flow and setpoint, then outlet meters and BPRs.
+    Humidity: each probe's RH, the CO2-corrected value where it has one.
+    Pressure: every measured pressure, setpoints left out.
+    """
+
+    def channel(device_id: str, name: str) -> DashboardSignal | None:
+        return next((s for s in signals if s.key == (device_id, name)), None)
+
+    electrical: list[DashboardSignal] = []
+    for voltage in (s for s in signals if s.channel == "voltage"):
+        device = voltage.device_id
+        drawn = channel(device, "current_density")
+        setpoint = channel(device, DENSITY_SETPOINT_CHANNEL)
+        if drawn is None:
+            drawn, setpoint = channel(device, "current"), channel(device, "current_limit")
+        electrical += [s for s in (drawn, setpoint, voltage) if s is not None]
+
+    flow_setpoints = {
+        s.device_id: s for s in signals if s.channel == "setpoint" and s.group == "Flows"
+    }
+    controlled: list[DashboardSignal] = []
+    outlets: list[DashboardSignal] = []
+    for flow in (s for s in signals if s.channel == "mass_flow"):
+        setpoint = flow_setpoints.get(flow.device_id)
+        if setpoint is None:
+            outlets.append(flow)
+        else:
+            controlled += [flow, setpoint]
+
+    humidity: list[DashboardSignal] = []
+    for signal in (s for s in signals if s.group == "Humidity"):
+        corrected = channel(signal.device_id, "humidity_co2_corrected")
+        if corrected is None or signal is corrected:
+            humidity.append(signal)
+
+    pressure = [s for s in signals if s.group == "Pressure" and not s.is_setpoint]
+    return tuple(_fits(panel) for panel in (electrical, controlled + outlets, humidity, pressure))
+
+
 def quadrant_layout(count: int) -> tuple[tuple[int, int, int], ...]:
     """Return row, column and column-span for one to four panels."""
 
@@ -527,10 +595,15 @@ class DashboardPanel(ttk.LabelFrame):
         signal_provider,
         history_provider,
         annotations: AnnotationHub | None = None,
+        title: str = "LIVE GRAPH",
+        default_signals=None,
     ) -> None:
-        super().__init__(parent, text="LIVE GRAPH", padding=10)
+        super().__init__(parent, text=title, padding=10)
         self._signal_provider = signal_provider
         self._history_provider = history_provider
+        #: Picks this panel's signals from those on offer, until the operator
+        #: adds or clears signals themselves.
+        self._default_signals = default_signals
         self._selected: dict[tuple[str, str], DashboardSignal] = {}
         self._visible: dict[tuple[str, str], tk.BooleanVar] = {}
         self._legend_widgets: list[tk.Widget] = []
@@ -652,6 +725,7 @@ class DashboardPanel(ttk.LabelFrame):
 
     def refresh(self) -> None:
         self._refresh_choices()
+        self._follow_defaults()
         traces = []
         for index, signal in enumerate(self._selected.values()):
             if not self._visible[signal.key].get():
@@ -733,11 +807,34 @@ class DashboardPanel(ttk.LabelFrame):
             + (self._notes.item_count if self._notes is not None else 0),
         }
 
+    @property
+    def signal_labels(self) -> tuple[str, ...]:
+        return tuple(signal.label for signal in self._selected.values())
+
+    def _follow_defaults(self) -> None:
+        """Show the default signals, picking up devices as they start reporting."""
+
+        if self._default_signals is None:
+            return
+        wanted = self._default_signals(self._offered)
+        if tuple(signal.key for signal in wanted) == tuple(self._selected):
+            return
+        self._selected = {signal.key: signal for signal in wanted}
+        self._visible = {
+            key: self._visible.get(key) or tk.BooleanVar(value=True) for key in self._selected
+        }
+        self._renderer.reset()
+        self._rebuild_legend()
+
+    def _stop_following_defaults(self) -> None:
+        self._default_signals = None
+
     def _refresh_choices(self) -> None:
         group = self._group.get()
+        self._offered = tuple(self._signal_provider())
         choices = tuple(
             signal
-            for signal in self._signal_provider()
+            for signal in self._offered
             if group == "All" or signal.group == group
         )
         self._choice_map = {signal.label: signal for signal in choices}
@@ -765,6 +862,7 @@ class DashboardPanel(ttk.LabelFrame):
                 parent=self,
             )
             return
+        self._stop_following_defaults()
         self._selected[signal.key] = signal
         self._visible[signal.key] = tk.BooleanVar(value=True)
         self._rebuild_legend()
@@ -788,6 +886,7 @@ class DashboardPanel(ttk.LabelFrame):
             self._legend_widgets.append(checkbox)
 
     def _clear_signals(self) -> None:
+        self._stop_following_defaults()
         self._selected.clear()
         self._visible.clear()
         self._rebuild_legend()
@@ -880,10 +979,13 @@ class LiveDashboardWindow:
                 signal_provider=signal_provider,
                 history_provider=history_provider,
                 annotations=annotations,
+                title=title,
+                default_signals=lambda offered, index=index: default_panel_signals(offered)[index],
             )
-            for _ in range(4)
+            for index, title in enumerate(DEFAULT_PANEL_TITLES)
         )
         self._apply_layout()
+        self.refresh()
 
     @property
     def exists(self) -> bool:
@@ -904,6 +1006,10 @@ class LiveDashboardWindow:
         if self.exists:
             self._window.destroy()
         self._on_close()
+
+    @property
+    def panels(self) -> tuple[DashboardPanel, ...]:
+        return self._panels
 
     def diagnostic_metrics(self) -> dict[str, int]:
         active = self._panels[: self._valid_count()]

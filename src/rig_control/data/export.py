@@ -32,6 +32,21 @@ LAST_VALUE_CHANNELS = {
 }
 ANNOTATION_HEADERS = ["notes", "qc_flags"]
 
+#: Channels seldom needed after a run; exports put their columns last, after
+#: every device's main readings. The Operation screen lists them under
+#: "Details" for the same reason.
+DETAIL_CHANNELS = frozenset({
+    "volumetric_flow", "gas_temperature", "valve_hold", "totalized_flow", "gas",
+    "dew_point", "operating_mode_readback",
+})
+
+
+def is_detail_channel(channel: str) -> bool:
+    """True for a seldom-needed channel, including any Alicat valve drive."""
+    return channel in DETAIL_CHANNELS or (
+        channel.startswith("valve_drive") and channel.endswith("_percent")
+    )
+
 
 def annotation_cells(
     annotations: tuple[Annotation, ...],
@@ -153,7 +168,7 @@ def build_wide_rows(
         bucket = floor(timestamp.timestamp() / bin_seconds + 0.5)
         buckets[bucket][key].append(record)
 
-    ordered_signals = sorted(signals)
+    ordered_signals = sorted(signals, key=lambda key: (is_detail_channel(key[1]), key))
     headers = ["timestamp_utc"] + [
         f"{device_id}.{channel}"
         + (f" ({channel_labels[device_id][channel]})"

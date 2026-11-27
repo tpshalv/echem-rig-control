@@ -33,6 +33,7 @@ from rig_control.ui.operation.annotation_dialog import RunReviewDialog
 from rig_control.ui.operation.annotation_ui import AnnotationHub
 from rig_control.ui.manual_control.types import DEFAULT_WIRING_CURRENT_CEILING_AMPS
 from rig_control.ui.operation.model import (
+    DENSITY_SETPOINT_HISTORY,
     OperationActionResult,
     OperationChannelRow,
     OperationViewModel,
@@ -981,9 +982,10 @@ class OperationWindow:
                 group = "Humidity"
             elif "pressure" in channel or unit in {"pa", "kpa", "bar", "psia", "bara", "kpaa", "mbara"}:
                 group = "Pressure"
-            elif channel in {"voltage", "current", "current_density", "power"} or unit in {
+            elif channel in {"voltage", "current", "current_limit", "current_density", "power"} or unit in {
                 "v",
                 "a",
+                "ma",
                 "w",
             }:
                 group = "Electrical"
@@ -1000,6 +1002,24 @@ class OperationWindow:
                     is_setpoint="setpoint" in channel or "limit" in channel,
                 )
             )
+            if reading.channel == "current_limit" and self._view_model.has_density_setpoint_history(
+                reading.device_id
+            ):
+                name = row.device_name if row is not None else reading.device_id
+                quantity = (row.channel_name if row is not None else "Current setpoint").replace(
+                    "Current", "Current density"
+                )
+                signals.append(
+                    DashboardSignal(
+                        reading.device_id,
+                        DENSITY_SETPOINT_HISTORY,
+                        f"{name} — {quantity}",
+                        self._view_model.display_units.density,
+                        "Electrical",
+                        quantity="Current density",
+                        is_setpoint=True,
+                    )
+                )
         return tuple(sorted(signals, key=lambda signal: signal.label.casefold()))
 
     def _handle_channel_double_click(self, event: tk.Event, system: str | None) -> str:

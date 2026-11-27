@@ -427,7 +427,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "Status codes: "
         + (", ".join(state.status_codes) if state.status_codes else "none")
     )
-    print(f"Measurement quality: {state.quality.value}")
+    caution = ", ".join(state.caution_codes)
+    print(f"Measurement quality: {state.quality.value}"
+          + (f" (over range, marked uncertain on its own channel: {caution})" if caution else ""))
     print(f"Timestamp (UTC): {state.timestamp.isoformat()}")
     print()
     print("No setpoint or gas-selection command was requested.")

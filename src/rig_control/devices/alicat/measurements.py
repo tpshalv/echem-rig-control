@@ -14,5 +14,5 @@ def state_measurements(state: AlicatInstrumentState, *, include_setpoint: bool =
         values.append(("totalized_flow", state.totalized_flow, state.totalized_flow_unit or ""))
     if state.valve_drive_percent is not None:
         values.append(("valve_drive_percent", state.valve_drive_percent, "%"))
-    return tuple(DeviceMeasurement(channel, Measurement(value, unit, state.timestamp, state.quality))
+    return tuple(DeviceMeasurement(channel, Measurement(value, unit, state.timestamp, state.quality_for(channel)))
                  for channel, value, unit in values)

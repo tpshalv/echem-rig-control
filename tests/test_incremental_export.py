@@ -59,6 +59,49 @@ def test_live_csv_appends_without_replacing_old_rows_and_retains_tail(tmp_path, 
     assert len(rows(tmp_path)) == 11  # No duplicate rows after repeated export.
 
 
+def test_seldom_needed_columns_come_after_every_main_reading(tmp_path):
+    exporter = prepare(tmp_path)
+    channels = ("totalized_flow", "mass_flow", "valve_drive_percent", "absolute_pressure")
+    append(tmp_path, [dict(record(0, 1.0, channel), device_id=device)
+                      for device in ("mfc_a", "bpr_a") for channel in channels])
+    exporter.update(final=True)
+    header = [name.split(" [")[0] for name in rows(tmp_path)[0]]
+    assert header == [
+        "timestamp_utc",
+        "bpr_a.absolute_pressure", "bpr_a.mass_flow", "mfc_a.absolute_pressure", "mfc_a.mass_flow",
+        "bpr_a.totalized_flow", "bpr_a.valve_drive_percent",
+        "mfc_a.totalized_flow", "mfc_a.valve_drive_percent",
+        "notes", "qc_flags",
+    ]
+    headers, _ = build_wide_rows([json.loads(line) for line in
+                                  (tmp_path / "measurements.journal.jsonl").read_text().splitlines()])
+    assert [name.split(" [")[0] for name in headers] == header
+
+
+def test_a_csv_part_written_in_the_old_column_order_is_rebuilt(tmp_path, monkeypatch):
+    import sqlite3
+    from rig_control.data import incremental_export
+
+    exporter = prepare(tmp_path)
+    append(tmp_path, [record(i, 20 + i) for i in range(5)])
+    exporter.update()
+    rebuilt = []
+    real = incremental_export.replace_atomically
+    monkeypatch.setattr(incremental_export, "replace_atomically",
+                        lambda *args: (rebuilt.append(args), real(*args)))
+    append(tmp_path, [record(i, 20 + i) for i in range(5, 8)])
+    exporter.update()
+    assert not rebuilt  # Same order: rows are appended.
+
+    connection = sqlite3.connect(exporter.database)
+    connection.execute("DELETE FROM state WHERE key='column_order'")  # As an older version left it.
+    connection.commit()
+    connection.close()
+    append(tmp_path, [record(i, 20 + i) for i in range(8, 10)])
+    exporter.update()
+    assert rebuilt
+
+
 def test_late_readings_new_channels_and_averages_match_full_export(tmp_path):
     exporter = prepare(tmp_path)
     first = [record(0.1, 20), record(1, 21), record(5, 25)]

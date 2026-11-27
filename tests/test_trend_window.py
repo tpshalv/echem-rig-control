@@ -8,6 +8,7 @@ from rig_control.ui.operation.trend_window import (
 from rig_control.ui.operation.dashboard_window import (
     DashboardSignal,
     MultiTraceCanvasRenderer,
+    default_panel_signals,
     quadrant_layout,
     time_axis_ticks,
     value_axis_ticks,
@@ -131,6 +132,77 @@ def test_multi_trace_renderer_draws_value_ticks_covering_the_range() -> None:
 
     assert len(renderer._left_value_ticks) == 4
     assert renderer.item_count == 35 + 1
+
+
+def _rig_signals(*, area: bool) -> tuple[DashboardSignal, ...]:
+    s = DashboardSignal
+    signals = [
+        s("psu", "voltage", "PSU — Voltage", "V", "Electrical"),
+        s("psu", "voltage_setpoint", "PSU — Voltage limit", "V", "Electrical", is_setpoint=True),
+        s("psu", "current", "PSU — Current draw", "mA", "Electrical"),
+        s("psu", "current_limit", "PSU — Current setpoint", "mA", "Electrical", is_setpoint=True),
+        s("wet", "mass_flow", "Wet CO2 — Mass flow", "SCCM", "Flows"),
+        s("wet", "setpoint", "Wet CO2 — Flow setpoint", "SCCM", "Flows", is_setpoint=True),
+        s("wet", "volumetric_flow", "Wet CO2 — Volumetric flow", "CCM", "Flows"),
+        s("wet", "absolute_pressure", "Wet CO2 — Pressure", "bara", "Pressure"),
+        s("dry", "mass_flow", "Dry CO2 — Mass flow", "SCCM", "Flows"),
+        s("dry", "setpoint", "Dry CO2 — Flow setpoint", "SCCM", "Flows", is_setpoint=True),
+        s("dry", "absolute_pressure", "Dry CO2 — Pressure", "bara", "Pressure"),
+        s("bpr", "mass_flow", "Outlet BPR — Mass flow", "SCCM", "Flows"),
+        s("bpr", "setpoint", "Outlet BPR — Setpoint", "bara", "Pressure", is_setpoint=True),
+        s("bpr", "absolute_pressure", "Outlet BPR — Pressure", "bara", "Pressure"),
+        s("rh_in", "humidity", "Inlet RH — Humidity", "%RH", "Humidity"),
+        s("rh_in", "humidity_co2_corrected", "Inlet RH — Humidity (CO2 corrected)", "%RH", "Humidity"),
+        s("rh_out", "humidity", "Outlet RH — Humidity", "%RH", "Humidity"),
+        s("rh_in", "temperature", "Inlet RH — Temperature", "degC", "Temperatures"),
+    ]
+    if area:
+        signals += [
+            s("psu", "current_density", "PSU — Current density", "mA/cm²", "Electrical"),
+            s("psu", "current_density_setpoint", "PSU — Current density setpoint", "mA/cm²",
+              "Electrical", is_setpoint=True),
+        ]
+    return tuple(signals)
+
+
+def _channels(panel) -> list[tuple[str, str]]:
+    return [signal.key for signal in panel]
+
+
+def test_dashboard_opens_with_electrical_flow_humidity_and_pressure_graphs() -> None:
+    electrical, flows, humidity, pressure = default_panel_signals(_rig_signals(area=True))
+
+    # Density drawn and set on the left axis, measured voltage on the right.
+    assert _channels(electrical) == [
+        ("psu", "current_density"), ("psu", "current_density_setpoint"), ("psu", "voltage"),
+    ]
+    # Each controller with its setpoint, then the outlet; a BPR's setpoint is a pressure.
+    assert _channels(flows) == [
+        ("wet", "mass_flow"), ("wet", "setpoint"), ("dry", "mass_flow"), ("dry", "setpoint"),
+        ("bpr", "mass_flow"),
+    ]
+    assert _channels(humidity) == [("rh_in", "humidity_co2_corrected"), ("rh_out", "humidity")]
+    assert _channels(pressure) == [
+        ("wet", "absolute_pressure"), ("dry", "absolute_pressure"), ("bpr", "absolute_pressure"),
+    ]
+
+
+def test_dashboard_electrical_graph_uses_current_until_an_area_is_entered() -> None:
+    electrical = default_panel_signals(_rig_signals(area=False))[0]
+    assert _channels(electrical) == [("psu", "current"), ("psu", "current_limit"), ("psu", "voltage")]
+
+
+def test_dashboard_defaults_keep_to_two_unit_scales() -> None:
+    signals = _rig_signals(area=False) + (
+        DashboardSignal("dp", "measurement", "Cell dP — Measurement", "Pa", "Pressure"),
+        DashboardSignal("gauge", "pressure", "Gauge — Pressure", "psig", "Pressure"),
+    )
+    pressure = default_panel_signals(signals)[3]
+    assert {signal.unit for signal in pressure} == {"bara", "Pa"}
+
+
+def test_dashboard_defaults_are_empty_before_any_device_reports() -> None:
+    assert default_panel_signals(()) == ((), (), (), ())
 
 
 def test_dashboard_signal_quantity_falls_back_to_humanized_channel() -> None:

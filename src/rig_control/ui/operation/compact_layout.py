@@ -28,23 +28,30 @@ CONTROL_FOR_READING = {
     "target_setpoint": "process_value",
 }
 
-#: The order lines appear in; anything not listed follows, by name.
+#: The order lines appear in. Channels not listed here or in DETAIL_ORDER
+#: follow these, by name, so a new sensor is still near the top.
 LINE_ORDER = (
     # Electrical
     "voltage", "current", CURRENT_DENSITY_CHANNEL, "power", "output_enabled",
     "operating_mode", "regulation_mode",
     # Gas
-    "mass_flow", "volumetric_flow", "absolute_pressure", "pressure", "measurement",
-    "gas_temperature", "valve_drive_percent", "totalized_flow", "gas",
+    "mass_flow", "absolute_pressure", "pressure", "measurement",
     "pressure_ceiling", "resume_pressure_control",
-    # Thermal
+    # Humidity and thermal
+    "humidity_co2_corrected", "humidity",
     "temperature", "probe_temperature", "process_value", "active_setpoint",
-    "humidity", "heating_enabled", "stir_speed", "stirring_enabled",
-    "operating_mode_readback",
+    "heating_enabled", "stir_speed", "stirring_enabled",
     # Pumps
     "speed_setpoint", "flow_setpoint", "direction", "running",
     # Controller
     "safe_state_active", "watchdog_tripped", "watchdog_rearm",
+)
+
+#: Lines seldom needed during a run: last, under a "Details" divider, and a
+#: warning on one of them does not mark its device's heading.
+DETAIL_ORDER = (
+    "volumetric_flow", "gas_temperature", "valve_drive_percent", "valve_hold",
+    "totalized_flow", "gas", "dew_point", "operating_mode_readback",
 )
 
 #: Line names for channels whose per-device names differ only in wording.
@@ -62,6 +69,9 @@ LINE_LABELS = {
     "totalized_flow": "Totalised flow",
     "gas": "Gas",
     "humidity": "Humidity",
+    "humidity_co2_corrected": "Humidity (CO2 corrected)",
+    "dew_point": "Dew point",
+    "valve_hold": "Valve hold",
     "process_value": "Temperature",
     "stir_speed": "Stir speed",
     "speed_setpoint": "Pump speed",
@@ -72,7 +82,7 @@ LINE_LABELS = {
 OVERVIEW_LINES = frozenset({
     "voltage", "current", CURRENT_DENSITY_CHANNEL, "output_enabled",
     "mass_flow", "absolute_pressure", "pressure", "measurement",
-    "temperature", "process_value", "humidity", "stir_speed",
+    "temperature", "process_value", "humidity", "humidity_co2_corrected", "stir_speed",
     "speed_setpoint", "running",
 })
 
@@ -104,6 +114,11 @@ class Line:
     #: empty when they differ, and each cell then shows its own.
     unit: str
     cells: dict[str, Cell] = field(default_factory=dict)
+
+    @property
+    def detail(self) -> bool:
+        """Seldom needed: shown last, under a divider."""
+        return self.key in DETAIL_ORDER
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,9 +162,15 @@ def severity(row: OperationChannelRow | None) -> str:
 
 
 def needs_attention(rows: Iterable[OperationChannelRow]) -> str:
-    """The worst severity among ``rows``."""
+    """The worst severity among ``rows``, for a device heading or a tab.
+
+    Detail lines are left out: a totaliser warning colours its own cell, but
+    does not flag the device or the tab.
+    """
     worst = ""
     for row in rows:
+        if row.channel in DETAIL_ORDER:
+            continue
         level = severity(row)
         if level == "error":
             return "error"
@@ -164,7 +185,11 @@ def _is_note(row: OperationChannelRow) -> bool:
 
 
 def _order(key: str, label: str) -> tuple:
-    return (LINE_ORDER.index(key), "") if key in LINE_ORDER else (len(LINE_ORDER), label.casefold())
+    if key in LINE_ORDER:
+        return (0, LINE_ORDER.index(key), "")
+    if key in DETAIL_ORDER:
+        return (2, DETAIL_ORDER.index(key), "")
+    return (1, 0, label.casefold())
 
 
 def system_layout(

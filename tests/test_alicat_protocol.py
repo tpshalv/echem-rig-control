@@ -102,7 +102,35 @@ def test_optional_totalizer_and_status_codes_are_recorded() -> None:
     assert state.totalized_flow == 22741.4
     assert state.totalized_flow_unit == "scc"
     assert state.status_codes == ("HLD", "MOV")
+    # Over range concerns the flow only: it, and the totalizer fed by it, are uncertain.
+    assert state.quality is Quality.GOOD
+    assert state.quality_for("mass_flow") is Quality.UNCERTAIN
+    assert state.quality_for("totalized_flow") is Quality.UNCERTAIN
+    assert state.quality_for("absolute_pressure") is Quality.GOOD
+
+
+def test_a_latched_totalizer_warning_leaves_live_readings_good() -> None:
+    from rig_control.devices.alicat.measurements import state_measurements
+
+    fields = STANDARD_FIELDS[:-1] + (AlicatFrameField.TOTALIZED_FLOW, AlicatFrameField.GAS)
+    protocol, transport = make_protocol(fields, totalized_flow_unit="scc")
+    transport.queue_response("A", "A 14.7 22.5 11.8 12.3 15.0 22741.4 Air TMF")
+
+    qualities = {reading.channel: reading.measurement.quality
+                 for reading in state_measurements(protocol.read_state("A"))}
+
+    assert qualities.pop("totalized_flow") is Quality.UNCERTAIN
+    assert set(qualities.values()) == {Quality.GOOD}
+
+
+def test_an_internal_fault_still_marks_the_whole_reading_bad() -> None:
+    protocol, transport = make_protocol()
+    transport.queue_response("A", "A 14.7 22.5 11.8 12.3 15.0 Air ADC")
+
+    state = protocol.read_state("A")
+
     assert state.quality is Quality.BAD
+    assert state.quality_for("absolute_pressure") is Quality.BAD
 
 
 def test_non_error_status_does_not_degrade_measurement_quality() -> None:

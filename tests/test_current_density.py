@@ -251,6 +251,24 @@ def test_operation_shows_and_accepts_density_alongside_amperes():
     assert supply.current_limit == 0.25
 
 
+def test_the_density_setpoint_graph_follows_the_current_setpoint_over_the_area():
+    from rig_control.data.records import MeasurementRecord
+    from rig_control.polling import PollingBatch
+
+    model, _supply = make_operation(5.0)
+    for second, amps in enumerate((0.5, 1.0)):
+        at = datetime(2026, 11, 2, 12, 0, second, tzinfo=UTC)
+        model._polling_service.results.put(PollingBatch(at, at, (MeasurementRecord(
+            "supply", "current_limit", Measurement(amps, "A", timestamp=at, quality=Quality.GOOD)),), (), ()))
+        model.collect_polling_results()
+    assert model.has_density_setpoint_history("supply")
+    history = model.display_history_for_period("supply", "current_density_setpoint", None)
+    assert [(row.value, row.unit) for row in history] == [(100.0, "mA/cm²"), (200.0, "mA/cm²")]
+    model.cell_area.set(None)
+    assert not model.has_density_setpoint_history("supply")
+    assert model.display_history_for_period("supply", "current_density_setpoint", None) == ()
+
+
 def test_operation_without_an_area_refuses_density_but_not_amperes():
     model, supply = make_operation(None)
     row = row_for(model, "current_density_setpoint")

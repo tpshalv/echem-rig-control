@@ -147,7 +147,7 @@ class AlicatMassFlowController(
             value=state.mass_flow,
             unit=state.mass_flow_unit,
             timestamp=state.timestamp,
-            quality=state.quality,
+            quality=state.quality_for("mass_flow"),
         )
 
     def read_measurements(self) -> tuple[DeviceMeasurement, ...]:

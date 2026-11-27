@@ -147,6 +147,22 @@ class AlicatInstrumentState:
         if not isinstance(self.quality, Quality):
             raise TypeError("Alicat quality must be a Quality value")
 
+    def quality_for(self, channel: str) -> Quality:
+        """The reading's quality for one channel, including that channel's own status codes."""
+
+        if self.quality is not Quality.GOOD:
+            return self.quality
+        flagged = any(
+            channel in _CHANNEL_CAUTION_CODES.get(code, ()) for code in self.status_codes
+        )
+        return Quality.UNCERTAIN if flagged else Quality.GOOD
+
+    @property
+    def caution_codes(self) -> tuple[str, ...]:
+        """Status codes that mark one channel uncertain rather than the whole reading."""
+
+        return tuple(code for code in self.status_codes if code in _CHANNEL_CAUTION_CODES)
+
 
 class AlicatProtocolClient(ABC):
     """Decoded Alicat operations used by the rig-facing adapter.
@@ -232,14 +248,22 @@ SETUP_QUERIES: tuple[tuple[str, str], ...] = (
 )
 
 
+#: Codes that make the whole reading untrustworthy.
 _BAD_QUALITY_CODES = {
-    "ADC",
-    "MOV",
-    "OPL",
-    "POV",
-    "TMF",
-    "TOV",
-    "VOV",
+    "ADC",  # Internal analogue-to-digital fault.
+    "OPL",  # Over-pressure limit active.
+}
+
+#: Codes about one measurement, which only that channel is marked uncertain
+#: for. TMF in particular latches until the totalizer is reset: a moment of
+#: flow above the calibrated range would otherwise mark every later reading
+#: bad, though the live flow, pressure and temperature are unaffected.
+_CHANNEL_CAUTION_CODES = {
+    "MOV": ("mass_flow", "totalized_flow"),  # Mass flow over range.
+    "VOV": ("volumetric_flow",),  # Volumetric flow over range.
+    "POV": ("absolute_pressure",),  # Pressure over range.
+    "TOV": ("gas_temperature",),  # Gas temperature over range.
+    "TMF": ("totalized_flow",),  # Totalizer missed out-of-range flow.
 }
 
 

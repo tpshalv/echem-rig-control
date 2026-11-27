@@ -337,7 +337,7 @@ def test_command_line_success_report_is_informative(
     assert "Mass flow: 12.3 sccm" in output
     assert "Selected gas/calibration: N2" in output
     assert "Status codes: MOV" in output
-    assert "Measurement quality: bad" in output
+    assert "Measurement quality: good (over range, marked uncertain on its own channel: MOV)" in output
     assert "No setpoint or gas-selection command" in output
 
 

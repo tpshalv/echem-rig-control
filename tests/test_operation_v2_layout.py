@@ -67,6 +67,25 @@ def test_known_lines_come_in_a_fixed_order_and_unknown_ones_follow():
         "mass_flow", "absolute_pressure", "alpha_reading", "zeta_reading"]
 
 
+def test_seldom_needed_lines_go_last_even_after_unknown_ones():
+    rows = mfc("bpr", 1.0, 1.0) + [
+        row("bpr", "totalized_flow", 22741.4, "scc"), row("bpr", "valve_drive_percent", 12.0, "%"),
+        row("bpr", "volumetric_flow", 1.1, "CCM"), row("bpr", "gas_temperature", 22.5, "degC"),
+        row("bpr", "zeta_reading", 1.0, name="Zeta"),
+    ]
+    lines = system_layout(rows).lines
+    assert [line.key for line in lines] == [
+        "mass_flow", "absolute_pressure", "zeta_reading",
+        "volumetric_flow", "gas_temperature", "valve_drive_percent", "totalized_flow"]
+    assert [line.detail for line in lines] == [False] * 3 + [True] * 4
+
+
+def test_a_totaliser_warning_does_not_flag_its_device_or_tab():
+    rows = mfc("bpr", 1.0, 1.0) + [row("bpr", "totalized_flow", 22741.4, "scc", quality="uncertain")]
+    assert severity(rows[-1]) == "warning"  # Its own cell still shows it.
+    assert needs_attention(rows) == ""
+
+
 def test_long_text_is_a_note_under_the_grid():
     rows = mfc("n2", 1.0, 1.0) + [row("n2", "control_verification", "Setpoint source is front panel; "
                                        "writes are disabled until verified.", quality="bad", read=False)]

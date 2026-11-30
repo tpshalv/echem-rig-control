@@ -28,6 +28,9 @@ from rig_control.data.annotations import (
 from rig_control.data.electrolysers import ELECTROLYSER_METADATA_KEY, load_electrolyser, run_folder
 from rig_control.data.experiment import ExperimentMetadata
 from rig_control.data.graph_data_export import GraphDataChannel, write_graph_data
+from rig_control.data.recording_policy import (
+    RecordingPolicy, default_mode, load_policy, save_policy,
+)
 from rig_control.data.experiment_naming import (
     existing_recording,
     make_experiment_id,
@@ -374,6 +377,22 @@ _ANNOTATION_CLOCK_SLACK = timedelta(seconds=5)
 
 
 @dataclass(frozen=True, slots=True)
+class RecordingChoice:
+    """How one live channel is recorded, for the recorded-channels dialog."""
+
+    device_id: str
+    device_name: str
+    channel: str
+    channel_name: str
+    mode: str
+    default: str
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.device_id, self.channel)
+
+
+@dataclass(frozen=True, slots=True)
 class OperationChannelRow:
     """One measured or adjustable value shown on the Operation screen."""
 
@@ -436,8 +455,11 @@ class OperationViewModel:
         leak_check=None,
         excess_flow=None,
         cell_area: CellArea | None = None,
+        recording_policy_path: Path | None = None,
     ) -> None:
         self._cell_area = cell_area or CellArea()
+        #: Where the choice of recorded channels is kept; None: not offered.
+        self.recording_policy_path = recording_policy_path
         self._validate_history_limit(history_limit)
         self._validate_event_limit(event_limit)
         self._device_manager = device_manager
@@ -1157,6 +1179,45 @@ class OperationViewModel:
         except Exception as error:
             return self._failure("save graph data", error)
         return OperationActionResult(True, f"Graph data saved to {folder}")
+
+    def recording_choices(self) -> tuple[RecordingChoice, ...]:
+        """Every channel reporting now, with how it will be recorded."""
+
+        policy = self._recording_policy()
+        names = {row.key: row for row in self.channel_rows()}
+        choices = []
+        for reading in self.measurement_rows():
+            key = (reading.device_id, reading.channel)
+            row = names.get(key)
+            choices.append(RecordingChoice(
+                reading.device_id,
+                row.device_name if row is not None else self._device_name(reading.device_id),
+                reading.channel,
+                row.channel_name if row is not None else self._channel_name(reading.channel),
+                policy.mode(*key),
+                default_mode(reading.channel),
+            ))
+        return tuple(sorted(choices, key=lambda c: (c.device_name.casefold(), c.channel_name.casefold())))
+
+    def save_recording_modes(self, modes: dict[tuple[str, str], str]) -> OperationActionResult:
+        """Keep the chosen modes for future recordings of this rig profile."""
+
+        if self.recording_policy_path is None:
+            return OperationActionResult(False, "Recorded channels cannot be chosen here.")
+        policy = self._recording_policy()
+        for (device_id, channel), mode in modes.items():
+            policy = policy.with_mode(device_id, channel, mode)
+        try:
+            save_policy(self.recording_policy_path, policy)
+        except Exception as error:
+            return self._failure("save the recorded channels", error)
+        later = " from the next recording" if self.is_recording else ""
+        return OperationActionResult(True, f"Recorded channels saved; they apply{later}.")
+
+    def _recording_policy(self) -> RecordingPolicy:
+        if self.recording_policy_path is None:
+            return RecordingPolicy()
+        return load_policy(self.recording_policy_path)
 
     def display_unit(self, channel: str, unit: str) -> str:
         """The unit a reading of this channel is shown in on screens and graphs."""

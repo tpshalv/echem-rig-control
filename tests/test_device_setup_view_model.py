@@ -1066,7 +1066,7 @@ def test_identified_keithley_is_saved_to_local_profile(tmp_path) -> None:
     assert role.settings["maximum_voltage"] == 30.0
     assert role.settings["maximum_current"] == 108.0
     assert role.settings["maximum_power"] == 1080.0
-    assert role.poll_interval_seconds == 0.1
+    assert role.poll_interval_seconds == 1.0  # New supplies default to one reading a second.
     assert connection.parameters["host"] == "192.168.1.29"
     assert connection.parameters["port"] == 2268
 

@@ -39,6 +39,7 @@ from rig_control.ui.operation.model import (
     OperationViewModel,
 )
 from rig_control.ui.operation.graph_data_dialog import GraphDataDialog
+from rig_control.ui.operation.recorded_channels_dialog import RecordedChannelsDialog
 from rig_control.ui.operation.trend_window import TIME_RANGES, TrendWindow
 from rig_control.ui.operation.dashboard_window import (
     DashboardSignal,
@@ -353,6 +354,10 @@ class OperationWindow:
         ttk.Button(
             actions, text="Save graph data…", command=self._save_graph_data
         ).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        if self._view_model.recording_policy_path is not None:
+            ttk.Button(
+                actions, text="Recorded channels…", command=self._choose_recorded_channels
+            ).grid(row=2, column=1, sticky="w", padx=(12, 0), pady=(8, 0))
         self._recording_status = ttk.Label(
             actions, text="Not recording", font=SECTION_FONT
         )
@@ -937,6 +942,20 @@ class OperationWindow:
             )
 
         GraphDataDialog(self._root, initial_folder=self._output_directory(), on_save=save)
+
+    def _choose_recorded_channels(self) -> RecordedChannelsDialog:
+        """Choose which channels are saved: always, on change or not at all."""
+
+        def save(modes: dict[tuple[str, str], str]) -> None:
+            result = self._view_model.save_recording_modes(modes)
+            self._set_status(result.summary)
+
+        return RecordedChannelsDialog(
+            self._root,
+            choices=self._view_model.recording_choices(),
+            recording=self._view_model.is_recording,
+            on_save=save,
+        )
 
     def _browse_output(self) -> None:
         selected = filedialog.askdirectory(parent=self._root)

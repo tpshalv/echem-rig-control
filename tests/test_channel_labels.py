@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from rig_control.data.journal_files import read_measurement_journal_text
 from rig_control.control.service import RigControlService
 from rig_control.data.directory_writer import DirectoryExperimentWriter
 from rig_control.data.export import export_wide_csv
@@ -121,7 +122,7 @@ def test_ui_graphs_and_exports_use_snapshot_labels_but_keep_raw_ids(tmp_path):
     assert model.stop_recording().succeeded
     metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
     assert json.loads(metadata["extra"]["channel_labels_json"])["probe"]["tc1"] == "Water bath"
-    raw = [json.loads(line) for line in (directory / "measurements.journal.jsonl").read_text().splitlines()]
+    raw = [json.loads(line) for line in read_measurement_journal_text(directory).splitlines()]
     assert [record["channel"] for record in raw] == ["tc1", "tc2"]
     export_wide_csv(directory)
     with (directory / f"{directory.name}.csv").open(encoding="utf-8-sig", newline="") as stream:

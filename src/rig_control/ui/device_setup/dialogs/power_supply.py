@@ -39,7 +39,7 @@ class PowerSupplyDialogs(SetupDialog):
             ("Maximum voltage (V)", f"{initial_metadata['default_voltage']:g}"),
             ("Maximum current (A)", f"{initial_metadata['default_current']:g}"),
             ("Maximum power (W)", f"{initial_metadata['default_power']:g}"),
-            ("Measurement interval (seconds)", "0.1"),
+            ("Measurement interval (seconds)", "1"),
         )
         entries: dict[str, ttk.Entry | ttk.Combobox] = {}
         labels: dict[str, ttk.Label] = {}

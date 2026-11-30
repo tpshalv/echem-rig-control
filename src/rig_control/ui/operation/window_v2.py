@@ -282,6 +282,9 @@ class OperationWindowV2(OperationWindow):
         self._export_button.pack(side="left")
         ttk.Button(more, text="Save graph data…", style="Small.TButton",
                    command=self._save_graph_data).pack(side="left", padx=(6, 0))
+        if self._view_model.recording_policy_path is not None:
+            ttk.Button(more, text="Channels…", style="Small.TButton",
+                       command=self._choose_recorded_channels).pack(side="left", padx=(6, 0))
         self._review_button = ttk.Button(more, text="Review a run…", style="Small.TButton",
                                          command=self._review_past_run)
         self._review_button.pack(side="left", padx=(6, 0))

@@ -87,6 +87,16 @@ def export_wide_csv(
     return IncrementalCsvExporter(experiment_directory, bin_seconds).update(final=final)
 
 
+def _recorded_bin_seconds(directory: Path) -> float:
+    """The export interval a finished run kept in its recording state."""
+    try:
+        state = json.loads((directory / "recording-state.json").read_text(encoding="utf-8"))
+        value = float(state.get("export_bin_seconds", 1.0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 1.0
+    return value if value > 0 else 1.0
+
+
 def export_excel(
     experiment_directory: str | Path,
     *,
@@ -98,16 +108,22 @@ def export_excel(
         IncrementalCsvExporter, export_file_stem, export_unit, export_units,
     )
 
+    from rig_control.data.journal_files import (
+        EXPORT_CACHE, MEASUREMENTS, has_measurement_journal,
+    )
+
     directory = Path(experiment_directory)
-    for name in ("metadata.json", "measurements.journal.jsonl", "events.journal.jsonl"):
+    for name in ("metadata.json", "events.journal.jsonl"):
         if not (directory / name).is_file():
             raise ValueError(f"Choose an experiment folder containing {name}")
+    if not has_measurement_journal(directory):
+        raise ValueError(f"Choose an experiment folder containing {MEASUREMENTS}")
     if bin_seconds is None:
         # A folder selected after restart keeps its recorded export interval.
         import sqlite3
 
-        cache = directory / "export-cache.sqlite3"
-        bin_seconds = 1.0
+        cache = directory / EXPORT_CACHE
+        bin_seconds = _recorded_bin_seconds(directory)
         if cache.exists():
             connection = sqlite3.connect(cache)
             try:
@@ -139,6 +155,13 @@ def export_excel(
                     wide_headers=exporter.headers(signals, metadata), wide_rows=rows,
                     events=_iter_jsonl(events_path, events_end), bin_seconds=bin_seconds,
                     annotations=annotations, review=latest_run_review(directory))
+    if refresh and not recording:
+        from rig_control.data.journal_files import (
+            is_compressed, measurement_journal, remove_export_cache,
+        )
+
+        if is_compressed(measurement_journal(directory)):
+            remove_export_cache(directory)  # Finished and tidied: keep it that way.
     return path
 
 
@@ -393,9 +416,11 @@ def _write_xlsx(
             overview.append(cells(overview, [key, value]))
     overview.append(cells(overview, ["Time interval (seconds)", bin_seconds]))
     overview.append(cells(overview, ["Binning method",
-        "Nearest time bin; readings averaged, setpoints/states use latest; missing signals blank."]))
+        "Nearest time bin; readings averaged, setpoints/states use latest; missing signals blank. "
+        "Channels recorded on change hold their last value until it changes."]))
     overview.append(cells(overview, ["Original readings",
-        "Full readings and timestamps remain in measurements.journal.jsonl."]))
+        "Full readings and timestamps remain in measurements.journal.jsonl "
+        "(compressed to measurements.journal.jsonl.gz once the run is complete)."]))
     overview.append(cells(overview, ["Exported at (UTC)", datetime.now(timezone.utc).replace(tzinfo=None)]))
     table("Data", wide_headers,
           ([_excel_datetime(row[0]), *row[1:]] for row in wide_rows))

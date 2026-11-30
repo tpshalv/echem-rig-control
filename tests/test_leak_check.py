@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from rig_control.data.journal_files import read_measurement_journal_text
 from rig_control.control.commands import CommandSource, SetMfcFlow
 from rig_control.control.service import ControlAccessError, ControlMode, RigControlService
 from rig_control.data.experiment import ExperimentMetadata
@@ -639,7 +640,7 @@ def test_recording_runs_alongside_a_check_with_condition_markers(tmp_path):
         assert rig.runner.join(8), rig.runner.status
     recorder.stop()
     directory = recorder.experiment_directory
-    measurements = (directory/"measurements.journal.jsonl").read_text(encoding="utf-8")
+    measurements = read_measurement_journal_text(directory)
     events = (directory/"events.journal.jsonl").read_text(encoding="utf-8")
     assert "mass_flow" in measurements
     assert "Leak check started" in events

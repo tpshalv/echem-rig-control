@@ -23,6 +23,11 @@ from rig_control.data.serialization import (
     measurement_record_to_dict,
 )
 from rig_control.data.export import export_excel, export_experiment_files, export_wide_csv
+from rig_control.data.journal_files import (
+    MEASUREMENTS,
+    compress_measurement_journal,
+    remove_export_cache,
+)
 from rig_control.data.writer import ExperimentWriter
 from rig_control.models import Event
 
@@ -122,7 +127,7 @@ class DirectoryExperimentWriter(ExperimentWriter):
 
             measurement_file = (
                 experiment_directory
-                / "measurements.journal.jsonl"
+                / MEASUREMENTS
             ).open(
                 "a",
                 encoding="utf-8",
@@ -245,21 +250,36 @@ class DirectoryExperimentWriter(ExperimentWriter):
                 experiment_directory,
                 bin_seconds=self._export_bin_seconds,
             )
+            state = {
+                "schema_version": DATA_SCHEMA_VERSION,
+                "experiment_id": metadata.experiment_id,
+                "state": "complete",
+                "export_bin_seconds": self._export_bin_seconds,
+            }
+            state.update(self._tidy_finished_run(experiment_directory))
+            state["updated_at"] = datetime.now(timezone.utc).isoformat()
             self._write_json_atomically(
-                experiment_directory / "recording-state.json",
-                {
-                    "schema_version": DATA_SCHEMA_VERSION,
-                    "experiment_id": metadata.experiment_id,
-                    "state": "complete",
-                    "updated_at": datetime.now(
-                        timezone.utc
-                    ).isoformat(),
-                },
+                experiment_directory / "recording-state.json", state,
             )
         finally:
             self._close_files()
             self._is_open = False
             self._live_export_executor.shutdown(wait=True)
+
+    @staticmethod
+    def _tidy_finished_run(directory: Path) -> dict[str, object]:
+        """Compress the journal and drop the CSV cache once exports are written.
+
+        Neither step can lose data: the plain journal is removed only after its
+        compressed copy reads back identical, and the cache is rebuilt from the
+        journal by any later export. A failure leaves the plain journal in place.
+        """
+        try:
+            compress_measurement_journal(directory)
+            remove_export_cache(directory)
+        except Exception as error:  # noqa: BLE001 - the run is complete either way.
+            return {"tidy_error": f"{type(error).__name__}: {error}"}
+        return {}
 
     def export_excel(self) -> Path:
         """Queue a snapshot with CSV updates; journal writes remain independent."""

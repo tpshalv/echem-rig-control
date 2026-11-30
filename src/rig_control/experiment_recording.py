@@ -8,6 +8,7 @@ from contextlib import nullcontext
 from rig_control.data.annotations import AnnotationRecord
 from rig_control.data.directory_writer import DirectoryExperimentWriter
 from rig_control.data.experiment import ExperimentMetadata
+from rig_control.data.recording_policy import METADATA_KEY, ChannelFilter, RecordingPolicy
 from rig_control.data.writer import ExperimentWriter
 from rig_control.polling import PollingBatch
 from rig_control.models import Event
@@ -25,8 +26,12 @@ class ExperimentRecorder:
         writer_factory: WriterFactory = DirectoryExperimentWriter,
         context_provider: Callable[[], dict[str, str]] | None = None,
         start_guard=None,
+        policy_provider: Callable[[], RecordingPolicy] | None = None,
     ) -> None:
         self._writer_factory = writer_factory
+        #: Which channels a new run keeps; fixed when the run starts.
+        self._policy_provider = policy_provider
+        self._filter: ChannelFilter | None = None
         self._context_provider = context_provider
         self._start_guard = start_guard or nullcontext
         self._lock = RLock()
@@ -77,6 +82,9 @@ class ExperimentRecorder:
             metadata = replace(metadata, extra={
                 **metadata.extra, **self._context_provider(),
             })
+        policy = self._policy_provider() if self._policy_provider is not None else None
+        if policy is not None:
+            metadata = replace(metadata, extra={**metadata.extra, METADATA_KEY: policy.to_json()})
         with self._lock:
             if self.is_recording:
                 raise RuntimeError("An experiment is already being recorded")
@@ -86,6 +94,7 @@ class ExperimentRecorder:
             self._writer = writer
             self._last_writer = writer
             self._metadata = metadata
+            self._filter = None if policy is None else ChannelFilter(policy)
             self._measurement_records_written = 0
             self._event_records_written = 0
 
@@ -177,7 +186,11 @@ class ExperimentRecorder:
                 return
 
             assert self._writer is not None
+            measurements = (
+                batch.measurements if self._filter is None
+                else self._filter.keep(batch.measurements)
+            )
             self._writer.write_events(batch.events)
-            self._writer.write_measurements(batch.measurements)
+            self._writer.write_measurements(measurements)
             self._event_records_written += len(batch.events)
-            self._measurement_records_written += len(batch.measurements)
+            self._measurement_records_written += len(measurements)

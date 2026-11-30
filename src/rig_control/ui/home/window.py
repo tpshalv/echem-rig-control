@@ -199,6 +199,7 @@ class HomeWindow:
             leak_check=session.leak_check,
             excess_flow=session.excess_flow,
             cell_area=session.cell_area,
+            recording_policy_path=session.recording_policy_path,
         )
         window = self.operation_window_class(
             child,

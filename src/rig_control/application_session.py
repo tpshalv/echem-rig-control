@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+from rig_control.app_paths import settings_directory as app_settings_directory
+from rig_control.data.recording_policy import load_policy, policy_path
 from rig_control.app_settings import AppSettings
 from rig_control.display_units import EXPORT_UNITS_KEY
 from rig_control.supply_limits import SupplyLimitGuard, instrument_maximums
@@ -52,8 +54,11 @@ class ApplicationSession:
         self.control_service = RigControlService(
             self.device_manager, event_sink=self.record_control_event,
         )
+        #: The operator's choice of which channels are recorded (decisions/0029).
+        self.recording_policy_path = policy_path(app_settings_directory(), profile.profile_id)
         self.experiment_recorder = ExperimentRecorder(
             context_provider=self._recording_context,
+            policy_provider=lambda: load_policy(self.recording_policy_path),
             start_guard=lambda: self.excess_flow.lock,
             writer_factory=lambda root_directory: DirectoryExperimentWriter(
                 root_directory,

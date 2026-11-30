@@ -187,7 +187,7 @@ class AddKeithleyRequest:
     resource_name: str = ""
     visa_baud_rate: int = 9600
     visa_backend: str = "@py"
-    poll_interval_seconds: float = 0.1
+    poll_interval_seconds: float = 1.0
     driver: str = "keithley_2260b"
 
 

@@ -6,6 +6,7 @@ import tkinter as tk
 
 from openpyxl import load_workbook
 
+from rig_control.data.journal_files import read_measurement_journal_text
 from rig_control.data.directory_writer import DirectoryExperimentWriter
 from rig_control.data.experiment import ExperimentMetadata
 from rig_control.data.export import build_wide_rows
@@ -55,7 +56,7 @@ def test_supply_history_reaches_raw_csv_and_excel_with_readable_states(tmp_path)
     directory = writer.experiment_directory
     writer.close_experiment()
     raw = [json.loads(line) for line in
-           (directory / "measurements.journal.jsonl").read_text().splitlines()]
+           read_measurement_journal_text(directory).splitlines()]
     expected_raw = [measurement_record_to_dict(r) for b in batches for r in b.measurements]
     assert raw == expected_raw
     headers, expected = build_wide_rows(raw)

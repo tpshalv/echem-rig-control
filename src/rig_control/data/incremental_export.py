@@ -20,6 +20,13 @@ import sqlite3
 
 from rig_control.atomic_replace import replace_atomically
 from rig_control.data.annotations import read_annotation_journal, resolve_annotations
+from rig_control.data.journal_files import (
+    EXPORT_CACHE,
+    is_compressed,
+    measurement_journal,
+    open_measurement_journal,
+)
+from rig_control.data.recording_policy import ON_CHANGE, RecordingPolicy
 from rig_control.data.export import (
     ANNOTATION_HEADERS,
     LAST_VALUE_CHANNELS,
@@ -52,7 +59,7 @@ class IncrementalCsvExporter:
         self.directory = Path(directory)
         self.bin_seconds = bin_seconds
         self.path = self.directory / f"{export_file_stem(self.directory)}.csv"
-        self.database = self.directory / "export-cache.sqlite3"
+        self.database = self.directory / EXPORT_CACHE
 
     @contextmanager
     def _connect(self):
@@ -93,10 +100,12 @@ class IncrementalCsvExporter:
             # Serialize writers, including independently requested exports.
             connection.execute("BEGIN IMMEDIATE")
             state = self._state(connection)
-            journal = self.directory / "measurements.journal.jsonl"
-            end = journal.stat().st_size
+            journal = measurement_journal(self.directory)
+            # A compressed journal belongs to a finished run: read it to the end.
+            end = None if is_compressed(journal) else journal.stat().st_size
             if (state.get("bin_seconds") != self.bin_seconds
-                    or state.get("offset", 0) > end):
+                    or state.get("journal") not in (None, journal.name)
+                    or (end is not None and state.get("offset", 0) > end)):
                 connection.execute("DELETE FROM bins")
                 connection.execute("DELETE FROM signals")
                 connection.execute("DELETE FROM state")
@@ -104,10 +113,11 @@ class IncrementalCsvExporter:
             offset = state.get("offset", 0)
             dirty = state.get("dirty")
             schema_changed = state.get("schema_changed", False)
-            with journal.open("rb") as stream:
+            with open_measurement_journal(self.directory) as stream:
                 stream.seek(offset)
-                while stream.tell() < end:
-                    line = stream.readline(end - stream.tell())
+                while end is None or stream.tell() < end:
+                    line = (stream.readline() if end is None
+                            else stream.readline(end - stream.tell()))
                     if not line.endswith(b"\n"):
                         break  # A concurrent writer may be partway through a line.
                     offset = stream.tell()
@@ -142,7 +152,7 @@ class IncrementalCsvExporter:
                         """, (bucket, device, channel, value, seconds, value))
                     dirty = bucket if dirty is None else min(dirty, bucket)
             self._save(connection, offset=offset, bin_seconds=self.bin_seconds,
-                       dirty=dirty, schema_changed=schema_changed)
+                       dirty=dirty, schema_changed=schema_changed, journal=journal.name)
             # Persist ingestion first. If writing CSV fails, a retry still knows
             # which bins need exporting and does not count their readings twice.
             connection.commit()
@@ -171,6 +181,7 @@ class IncrementalCsvExporter:
             metadata_path = self.directory / "metadata.json"
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             self._units = export_units(metadata)
+            self._policy = RecordingPolicy.from_metadata(metadata)
             headers = self.headers(signals, metadata)
             if rebuild:
                 temporary = self.path.with_suffix(".csv.tmp")
@@ -242,6 +253,8 @@ class IncrementalCsvExporter:
             query += " AND bucket>?"
             parameters.append(after)
         query += " ORDER BY bucket, device, channel"
+        carry = self._carried(connection, signals, after)
+        hold = self._hold_buckets()
         for bucket, records in groupby(connection.execute(query, parameters), key=lambda row: row[0]):
             while next_note < len(note_buckets) and note_buckets[next_note] < bucket:
                 note_bucket = note_buckets[next_note]
@@ -250,9 +263,14 @@ class IncrementalCsvExporter:
             if next_note < len(note_buckets) and note_buckets[next_note] == bucket:
                 next_note += 1
             values = {
-                (device, channel): latest if channel in LAST_VALUE_CHANNELS else total / count
+                (device, channel): _bin_value(channel, total, count, latest)
                 for _, device, channel, total, count, latest in records
             }
+            for key, held in carry.items():
+                if key in values:
+                    carry[key] = (bucket, values[key])
+                elif held is not None and bucket - held[0] <= hold:
+                    values[key] = held[1]
             yield [self._timestamp(bucket),
                    *(state_label(export_value(units, channel, values[(device, channel)], unit), unit)
                      if (device, channel) in values else ""
@@ -261,13 +279,47 @@ class IncrementalCsvExporter:
         for note_bucket in note_buckets[next_note:]:
             yield [self._timestamp(note_bucket), *blank, *notes[note_bucket]]
 
+    def _hold_buckets(self) -> int:
+        """How many bins a value recorded on change is carried forward.
+
+        Such a channel is re-recorded at least every heartbeat while its
+        device reports, so a longer gap means the device stopped reporting.
+        """
+        policy = getattr(self, "_policy", None)
+        heartbeat = policy.heartbeat_seconds if policy is not None else 60.0
+        return ceil((2 * heartbeat + self.bin_seconds) / self.bin_seconds)
+
+    def _carried(self, connection, signals, after) -> dict:
+        """Channels recorded on change, with the value held before ``after``."""
+        policy = getattr(self, "_policy", None)
+        if policy is None:
+            return {}
+        carry = {}
+        for device, channel, _unit in signals:
+            if policy.mode(device, channel) != ON_CHANGE:
+                continue
+            held = None
+            if after is not None:
+                row = connection.execute(
+                    "SELECT bucket, total, count, latest_value FROM bins"
+                    " WHERE device=? AND channel=? AND bucket<=?"
+                    " ORDER BY bucket DESC LIMIT 1",
+                    (device, channel, after),
+                ).fetchone()
+                if row is not None:
+                    held = (row[0], _bin_value(channel, *row[1:]))
+            carry[(device, channel)] = held
+        return carry
+
     @contextmanager
     def snapshot(self):
         """A stable SQLite read transaction; live ingestion can continue in WAL."""
         with self._connect() as connection:
             connection.execute("BEGIN")
             signals = self.signals(connection)
-            self._units = export_units(json.loads((self.directory / "metadata.json").read_text(encoding="utf-8")))
+            metadata = json.loads((self.directory / "metadata.json").read_text(encoding="utf-8"))
+            self._units = export_units(metadata)
+            self._policy = RecordingPolicy.from_metadata(metadata)
             notes, _size = self.notes()
             maximum = _latest_bucket(
                 connection.execute("SELECT MAX(bucket) FROM bins").fetchone()[0], notes
@@ -296,6 +348,10 @@ def export_unit(units, channel: str, unit: str) -> str:
 
 def export_value(units, channel: str, value: float, unit: str) -> float:
     return value if units is None else units.show_reading(channel, value, unit)[0]
+
+
+def _bin_value(channel: str, total: float, count: int, latest: float) -> float:
+    return latest if channel in LAST_VALUE_CHANNELS else total / count
 
 
 def _latest_bucket(measurement_maximum: int | None, notes: dict) -> int | None:

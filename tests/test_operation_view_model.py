@@ -902,3 +902,34 @@ def test_saving_graph_data_with_nothing_monitored_says_so(tmp_path) -> None:
     model, *_ = make_model()
     result = model.save_graph_data(model.graph_data_snapshot(600), tmp_path, "Last 10 minutes")
     assert not result.succeeded and "no graph data yet" in result.summary
+
+
+def test_recorded_channel_choices_are_saved_per_profile(tmp_path) -> None:
+    import tkinter as tk
+
+    from rig_control.data.recording_policy import ALWAYS, OFF, load_policy
+    from rig_control.ui.operation.recorded_channels_dialog import RecordedChannelsDialog
+
+    model, _, polling, _ = make_model()
+    model.recording_policy_path = tmp_path / "recording.json"
+    polling.results.put(measurement_batch(27.5))
+    model.collect_polling_results()
+    (choice,) = model.recording_choices()
+    assert (choice.mode, choice.default) == (ALWAYS, ALWAYS)
+
+    root = tk.Tk()
+    root.withdraw()
+    saved = []
+    try:
+        dialog = RecordedChannelsDialog(root, choices=(choice,), recording=True, on_save=saved.append)
+        dialog._modes[choice.key].set("Off")
+        dialog._save()
+        assert not dialog.window.winfo_exists()
+    finally:
+        root.destroy()
+    assert saved == [{choice.key: OFF}]
+    result = model.save_recording_modes(saved[0])
+    assert result.succeeded
+    assert load_policy(model.recording_policy_path).mode(*choice.key) == OFF
+    assert model.recording_choices()[0].mode == OFF
+    model.shutdown()

@@ -24,7 +24,13 @@ def read_json_lines(
     journal_path = Path(path)
 
     try:
-        text = journal_path.read_text(encoding="utf-8")
+        if journal_path.suffix == ".gz":
+            import gzip
+
+            with gzip.open(journal_path, "rt", encoding="utf-8") as stream:
+                text = stream.read()
+        else:
+            text = journal_path.read_text(encoding="utf-8")
     except FileNotFoundError as error:
         raise FileNotFoundError(
             f"Recovery journal was not found: {journal_path}"

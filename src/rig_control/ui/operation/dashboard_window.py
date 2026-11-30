@@ -4,10 +4,12 @@ import tkinter as tk
 from dataclasses import dataclass
 from datetime import datetime
 from math import ceil, floor, log10
+from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
 from rig_control.ui.common.theme import HAIRLINE, INFO_TEXT, MUTED_TEXT, SECTION_FONT
+from rig_control.ui.common.widgets import HoverToolTip, VerticalScrolledFrame
 from rig_control.ui.operation.annotation_overlay import PlotMapping
 from rig_control.ui.operation.graph_reader import (
     GraphFrame,
@@ -587,6 +589,83 @@ class MultiTraceCanvasRenderer:
         )
 
 
+#: Short forms of channel names for the compact trace list.
+SHORT_QUANTITIES = {
+    "mass flow": "flow",
+    "volumetric flow": "vol. flow",
+    "totalized flow": "total",
+    "flow setpoint": "set",
+    "flow setpoint (calibrated)": "set (cal.)",
+    "setpoint": "set",
+    "absolute pressure": "P abs",
+    "pressure": "P",
+    "gas temperature": "gas T",
+    "temperature": "T",
+    "current draw": "I",
+    "current": "I",
+    "current limit": "I limit",
+    "current setpoint": "I set",
+    "current density": "J",
+    "current density setpoint": "J set",
+    "current density limit": "J limit",
+    "voltage": "V",
+    "humidity": "RH",
+    "humidity (co2 corrected)": "RH (CO2 corr.)",
+}
+#: Order and titles of the signal groups in the add menu and quadrant titles.
+GROUP_TITLES = {
+    "Electrical": "Electrical",
+    "Flows": "Gas flow",
+    "Humidity": "Humidity",
+    "Pressure": "Pressure",
+    "Temperatures": "Temperature",
+    "All": "Other",
+}
+TRACE_LIST_WIDTH = 175
+NAVIGATION_HINT = "Wheel: zoom  •  drag: pan  •  solid: measured, dashed: setpoint/limit"
+
+
+def _short_parts(signal: DashboardSignal) -> tuple[str, str]:
+    device, separator, quantity = signal.label.partition(" — ")
+    if not separator:
+        return signal.label, ""
+    return device, " " + SHORT_QUANTITIES.get(quantity.casefold(), quantity)
+
+
+def short_label(signal: DashboardSignal) -> str:
+    """Device name plus an abbreviated quantity, e.g. "Wet CO2 flow"."""
+
+    return "".join(_short_parts(signal))
+
+
+def fitted_text(text: str, available: int, measure) -> str:
+    """Cut text to fit a pixel width, ending it with an ellipsis when cut."""
+
+    if measure(text) <= available:
+        return text
+    while text and measure(text + "…") > available:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def fitted_label(signal: DashboardSignal, available: int, measure) -> str:
+    """The short label cut to a width, shortening the device before the quantity."""
+
+    device, quantity = _short_parts(signal)
+    if quantity and measure(device + quantity) > available >= measure("…" + quantity) * 2:
+        return fitted_text(device, available - measure(quantity), measure) + quantity
+    return fitted_text(device + quantity, available, measure)
+
+
+def panel_title(signals, default_title: str | None) -> str:
+    """The quadrant's title: its default theme, or the groups it now shows."""
+
+    if default_title is not None:
+        return default_title
+    groups = dict.fromkeys(GROUP_TITLES.get(signal.group, "Other") for signal in signals)
+    return " + ".join(groups) if groups else "Empty"
+
+
 class DashboardPanel(ttk.LabelFrame):
     def __init__(
         self,
@@ -598,107 +677,101 @@ class DashboardPanel(ttk.LabelFrame):
         title: str = "LIVE GRAPH",
         default_signals=None,
     ) -> None:
-        super().__init__(parent, text=title, padding=10)
+        super().__init__(parent, text=title, padding=(8, 4, 8, 6))
         self._signal_provider = signal_provider
         self._history_provider = history_provider
+        self._title = title
         #: Picks this panel's signals from those on offer, until the operator
-        #: adds or clears signals themselves.
+        #: adds or removes signals themselves; kept so they can be restored.
+        self._defaults_source = default_signals
         self._default_signals = default_signals
+        self._offered: tuple[DashboardSignal, ...] = ()
         self._selected: dict[tuple[str, str], DashboardSignal] = {}
         self._visible: dict[tuple[str, str], tk.BooleanVar] = {}
-        self._legend_widgets: list[tk.Widget] = []
+        #: Each trace keeps its colour while it stays on the graph.
+        self._colours: dict[tuple[str, str], str] = {}
+        self._trace_rows: list[tuple[ttk.Label, DashboardSignal, tuple[tk.Widget, ...]]] = []
         self._view_start: float | None = None
         self._view_end: float | None = None
         self._follow_live = tk.BooleanVar(value=True)
         self._time_range = tk.StringVar(value="Last 10 minutes")
         self._pan_origin: tuple[int, float, float] | None = None
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(1, weight=1)
 
-        controls = ttk.Frame(self)
-        controls.grid(row=0, column=0, sticky="ew")
-        controls.columnconfigure(1, weight=1)
-        self._group = ttk.Combobox(
-            controls,
-            values=("All", "Temperatures", "Flows", "Humidity", "Pressure", "Electrical"),
-            state="readonly",
-            width=14,
-        )
-        self._group.set("All")
-        self._group.grid(row=0, column=0, padx=(0, 4))
-        self._signal = ttk.Combobox(controls, state="readonly")
-        self._signal.grid(row=0, column=1, sticky="ew", padx=(0, 4))
-        ttk.Button(controls, text="Add", command=self._add_selected).grid(
-            row=0, column=2, padx=(0, 4)
-        )
+        # One toolbar row: period, double-click modes, then the view toggles.
+        toolbar = ttk.Frame(self)
+        toolbar.grid(row=0, column=0, sticky="ew")
         range_picker = ttk.Combobox(
-            controls,
+            toolbar,
             textvariable=self._time_range,
             values=tuple(TIME_RANGES),
             state="readonly",
-            width=16,
+            width=15,
         )
-        range_picker.grid(row=0, column=3, padx=(0, 4))
-        range_picker.bind(
-            "<<ComboboxSelected>>",
-            lambda _event: self.reset_view(),
+        range_picker.grid(row=0, column=0, padx=(0, 8))
+        range_picker.bind("<<ComboboxSelected>>", lambda _event: self.reset_view())
+        HoverToolTip(
+            range_picker,
+            "Up to 500 representative points are drawn for the period; "
+            "the experiment recording keeps full resolution.",
         )
-        ttk.Button(controls, text="Reset", command=self.reset_view).grid(
-            row=0, column=4
-        )
-        ttk.Button(controls, text="Clear", command=self._clear_signals).grid(
-            row=0, column=5, padx=(4, 0)
-        )
-        ttk.Checkbutton(
-            controls,
-            text="Follow live",
-            variable=self._follow_live,
-            command=self.refresh,
-        ).grid(row=0, column=6, padx=(8, 0))
-        if annotations is not None:
-            ttk.Checkbutton(
-                controls, text="Show notes", variable=annotations.show,
-                command=annotations.changed,
-            ).grid(row=0, column=7, padx=(8, 0))
-        self._group.bind("<<ComboboxSelected>>", lambda _event: self._refresh_choices())
-
-        # What a double-click does depends on which mode button is pressed in;
-        # pressing one releases the other, and pressing it again turns it off.
-        modes = ttk.Frame(controls)
-        modes.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(4, 0))
-        modes.columnconfigure(2, weight=1)
         self._reader_on = tk.BooleanVar(value=False)
         self._note_on = tk.BooleanVar(value=False)
         self._mode_buttons = [
-            self._mode_button(modes, "Graph reader", self._reader_on, "reader")
+            self._mode_button(toolbar, "Graph reader", self._reader_on, "reader")
         ]
         if annotations is not None:
             self._mode_buttons.append(
-                self._mode_button(modes, "Add note", self._note_on, "note")
+                self._mode_button(toolbar, "Add note", self._note_on, "note")
             )
-        for column, button in enumerate(self._mode_buttons):
+        for column, button in enumerate(self._mode_buttons, start=1):
             button.grid(row=0, column=column, padx=(0, 4))
-        self._mode_hint = ttk.Label(modes, foreground=MUTED_TEXT)
-        self._mode_hint.grid(row=0, column=2, sticky="w", padx=(8, 0))
+        follow = ttk.Checkbutton(
+            toolbar,
+            text="Follow live",
+            variable=self._follow_live,
+            command=self.refresh,
+        )
+        follow.grid(row=0, column=3, padx=(8, 0))
+        HoverToolTip(follow, "Zooming or dragging the graph unticks this; tick it to return to live.")
+        if annotations is not None:
+            ttk.Checkbutton(
+                toolbar, text="Show notes", variable=annotations.show,
+                command=annotations.changed,
+            ).grid(row=0, column=4, padx=(8, 0))
 
-        self._legend = ttk.Frame(self)
-        self._legend.grid(row=1, column=0, sticky="ew", pady=(4, 2))
+        # The graph, and beside it the traces it shows; drag the divider to
+        # give the list more room.
+        body = ttk.Panedwindow(self, orient="horizontal")
+        body.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         self._canvas = tk.Canvas(
-            self,
+            body,
             background="white",
             highlightthickness=1,
             highlightbackground="#BBBBBB",
         )
-        self._canvas.grid(row=2, column=0, sticky="nsew")
-        ttk.Label(
-            self,
-            text=(
-                "Measured: solid; setpoint/limit: dashed. "
-                "Up to 500 representative points are displayed for this period; "
-                "full-resolution data is retained in the experiment recording."
-            ),
-            foreground=MUTED_TEXT,
-        ).grid(row=3, column=0, sticky="w", pady=(3, 0))
+        body.add(self._canvas, weight=1)
+        side = ttk.Frame(body, width=TRACE_LIST_WIDTH, padding=(6, 0, 0, 0))
+        side.grid_propagate(False)
+        side.columnconfigure(0, weight=1)
+        side.rowconfigure(0, weight=1)
+        body.add(side, weight=0)
+        self._trace_list = VerticalScrolledFrame(side)
+        self._trace_list.grid(row=0, column=0, sticky="nsew")
+        self._trace_list.content.bind(
+            "<Configure>", lambda _event: self._fit_trace_names(), add="+"
+        )
+        self._add_button = ttk.Menubutton(side, text="+ Add signal")
+        self._add_button.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self._add_menu = tk.Menu(
+            self._add_button, tearoff=False, postcommand=self._build_add_menu
+        )
+        self._add_button["menu"] = self._add_menu
+        self._submenus: list[tk.Menu] = []
+
+        self._mode_hint = ttk.Label(self, text=NAVIGATION_HINT, foreground=MUTED_TEXT)
+        self._mode_hint.grid(row=2, column=0, sticky="w", pady=(3, 0))
         self._renderer = MultiTraceCanvasRenderer(self._canvas)
         self._reader = GraphReader(
             self._canvas,
@@ -721,13 +794,13 @@ class DashboardPanel(ttk.LabelFrame):
         self._canvas.bind("<MouseWheel>", self._zoom)
         self._canvas.bind("<ButtonPress-1>", self._start_pan)
         self._canvas.bind("<B1-Motion>", self._pan)
-        self._refresh_choices()
+        self._rebuild_trace_list()
 
     def refresh(self) -> None:
-        self._refresh_choices()
+        self._offered = tuple(self._signal_provider())
         self._follow_defaults()
         traces = []
-        for index, signal in enumerate(self._selected.values()):
+        for signal in self._selected.values():
             if not self._visible[signal.key].get():
                 continue
             traces.append(
@@ -737,7 +810,7 @@ class DashboardPanel(ttk.LabelFrame):
                         *signal.key,
                         TIME_RANGES[self._time_range.get()],
                     ),
-                    TRACE_COLOURS[index % len(TRACE_COLOURS)],
+                    self._colours[signal.key],
                 )
             )
         if self._follow_live.get():
@@ -771,6 +844,10 @@ class DashboardPanel(ttk.LabelFrame):
             return "note"
         return None
 
+    @property
+    def title(self) -> str:
+        return str(self.cget("text"))
+
     def _mode_button(self, parent, text: str, variable: tk.BooleanVar, mode: str):
         return tk.Checkbutton(
             parent, text=text, variable=variable, indicatoron=False,
@@ -793,7 +870,7 @@ class DashboardPanel(ttk.LabelFrame):
             self._notes.adds_on_double_click = mode == "note"
             self._notes.idle_cursor = cursor
         self._canvas.configure(cursor=cursor)
-        self._mode_hint.configure(text=MODE_HINTS.get(mode, ""))
+        self._mode_hint.configure(text=MODE_HINTS.get(mode, NAVIGATION_HINT))
         self.refresh()
 
     def diagnostic_metrics(self) -> dict[str, int]:
@@ -811,6 +888,8 @@ class DashboardPanel(ttk.LabelFrame):
     def signal_labels(self) -> tuple[str, ...]:
         return tuple(signal.label for signal in self._selected.values())
 
+    # Choosing traces ------------------------------------------------------
+
     def _follow_defaults(self) -> None:
         """Show the default signals, picking up devices as they start reporting."""
 
@@ -819,80 +898,200 @@ class DashboardPanel(ttk.LabelFrame):
         wanted = self._default_signals(self._offered)
         if tuple(signal.key for signal in wanted) == tuple(self._selected):
             return
-        self._selected = {signal.key: signal for signal in wanted}
+        self._set_signals(wanted)
+
+    def _set_signals(self, signals) -> None:
+        self._selected = {signal.key: signal for signal in signals}
         self._visible = {
             key: self._visible.get(key) or tk.BooleanVar(value=True) for key in self._selected
         }
+        if self._reader.selected is not None and self._reader.selected not in self._selected:
+            self._reader.clear()
         self._renderer.reset()
-        self._rebuild_legend()
+        self._rebuild_trace_list()
 
-    def _stop_following_defaults(self) -> None:
-        self._default_signals = None
+    def cannot_add(self, signal: DashboardSignal) -> str | None:
+        """Why a signal cannot go on this graph, or None if it can."""
 
-    def _refresh_choices(self) -> None:
-        group = self._group.get()
-        self._offered = tuple(self._signal_provider())
-        choices = tuple(
-            signal
-            for signal in self._offered
-            if group == "All" or signal.group == group
-        )
-        self._choice_map = {signal.label: signal for signal in choices}
-        self._signal.configure(values=tuple(self._choice_map))
-        if self._signal.get() not in self._choice_map:
-            self._signal.set(next(iter(self._choice_map), ""))
-
-    def _add_selected(self) -> None:
-        signal = self._choice_map.get(self._signal.get())
-        if signal is None or signal.key in self._selected:
-            return
+        if signal.key in self._selected:
+            return "on graph"
         if len(self._selected) >= MAX_TRACES_PER_PANEL:
+            return "graph full"
+        units = {item.unit or "value" for item in self._selected.values()}
+        if (signal.unit or "value") not in units and len(units) >= 2:
+            return "third unit"
+        return None
+
+    def add_signal(self, signal: DashboardSignal) -> bool:
+        reason = self.cannot_add(signal)
+        if reason == "graph full":
             messagebox.showinfo(
                 "Graph is full",
                 f"A graph can contain up to {MAX_TRACES_PER_PANEL} signals.",
                 parent=self,
             )
-            return
-        units = {item.unit or "value" for item in self._selected.values()}
-        units.add(signal.unit or "value")
-        if len(units) > 2:
+        elif reason == "third unit":
             messagebox.showinfo(
                 "Too many unit scales",
-                "A graph can use at most two different units. Use another quadrant for the additional signal.",
+                "A graph can use at most two different units. "
+                "Use another quadrant for the additional signal.",
                 parent=self,
             )
+        if reason is not None:
+            return False
+        self._default_signals = None
+        self._set_signals((*self._selected.values(), signal))
+        self.refresh()
+        return True
+
+    def remove_signal(self, key: tuple[str, str]) -> None:
+        if key not in self._selected:
             return
-        self._stop_following_defaults()
-        self._selected[signal.key] = signal
-        self._visible[signal.key] = tk.BooleanVar(value=True)
-        self._rebuild_legend()
+        self._default_signals = None
+        self._set_signals(
+            tuple(signal for signal in self._selected.values() if signal.key != key)
+        )
         self.refresh()
 
-    def _rebuild_legend(self) -> None:
-        for widget in self._legend_widgets:
-            widget.destroy()
-        self._legend_widgets.clear()
-        for column, signal in enumerate(self._selected.values()):
-            colour = TRACE_COLOURS[column % len(TRACE_COLOURS)]
-            checkbox = tk.Checkbutton(
-                self._legend,
-                text=signal.label,
-                variable=self._visible[signal.key],
-                command=self.refresh,
-                foreground=colour,
-                selectcolor="white",
-            )
-            checkbox.grid(row=0, column=column, sticky="w", padx=(0, 8))
-            self._legend_widgets.append(checkbox)
-
-    def _clear_signals(self) -> None:
-        self._stop_following_defaults()
-        self._selected.clear()
-        self._visible.clear()
-        self._rebuild_legend()
-        self._renderer.reset()
-        self._reader.clear()
+    def remove_all(self) -> None:
+        self._default_signals = None
+        self._set_signals(())
         self.reset_view()
+
+    def restore_defaults(self) -> None:
+        if self._defaults_source is None:
+            return
+        self._default_signals = self._defaults_source
+        self._set_signals(self._default_signals(self._offered))
+        self.reset_view()
+
+    def _build_add_menu(self) -> None:
+        """Fill the add menu from the signals on offer right now."""
+
+        self._offered = tuple(self._signal_provider())
+        menu = self._add_menu
+        menu.delete(0, "end")
+        for submenu in self._submenus:
+            submenu.destroy()
+        self._submenus.clear()
+        groups: dict[str, list[DashboardSignal]] = {group: [] for group in GROUP_TITLES}
+        for signal in self._offered:
+            groups.get(signal.group, groups["All"]).append(signal)
+        for group, signals in groups.items():
+            if not signals:
+                continue
+            submenu = tk.Menu(menu, tearoff=False)
+            self._submenus.append(submenu)
+            for signal in signals:
+                reason = self.cannot_add(signal)
+                unit = f" ({signal.unit})" if signal.unit else ""
+                submenu.add_command(
+                    label=signal.label + unit + (f"   — {reason}" if reason else ""),
+                    state="disabled" if reason else "normal",
+                    command=lambda signal=signal: self.add_signal(signal),
+                )
+            menu.add_cascade(label="Other" if group == "All" else group, menu=submenu)
+        if not self._offered:
+            menu.add_command(label="No live signals yet", state="disabled")
+        menu.add_separator()
+        following = self._defaults_source is None or self._default_signals is not None
+        menu.add_command(
+            label="Restore defaults",
+            state="disabled" if following else "normal",
+            command=self.restore_defaults,
+        )
+        menu.add_command(
+            label="Remove all",
+            state="normal" if self._selected else "disabled",
+            command=self.remove_all,
+        )
+
+    # Trace list -----------------------------------------------------------
+
+    def _rebuild_trace_list(self) -> None:
+        self._colours = {
+            key: colour for key, colour in self._colours.items() if key in self._selected
+        }
+        for key in self._selected:
+            if key not in self._colours:
+                used = set(self._colours.values())
+                self._colours[key] = next(
+                    (colour for colour in TRACE_COLOURS if colour not in used),
+                    TRACE_COLOURS[len(self._colours) % len(TRACE_COLOURS)],
+                )
+        for child in self._trace_list.content.winfo_children():
+            child.destroy()
+        self._trace_rows.clear()
+        background = ttk.Style().lookup("TFrame", "background") or "SystemButtonFace"
+        for index, signal in enumerate(self._selected.values()):
+            row = ttk.Frame(self._trace_list.content)
+            row.grid(row=index, column=0, sticky="ew")
+            row.columnconfigure(2, weight=1)
+            check = ttk.Checkbutton(
+                row, variable=self._visible[signal.key], command=self._visibility_changed
+            )
+            check.grid(row=0, column=0)
+            swatch = tk.Canvas(
+                row, width=22, height=12, highlightthickness=0, background=background
+            )
+            swatch.create_line(
+                2, 6, 20, 6, fill=self._colours[signal.key], width=2,
+                dash=(4, 3) if signal.is_setpoint else (),
+            )
+            swatch.grid(row=0, column=1, padx=(0, 4))
+            name = ttk.Label(row, text=short_label(signal))
+            name.grid(row=0, column=2, sticky="w")
+            remove = ttk.Label(row, text="✕", foreground=MUTED_TEXT, cursor="hand2")
+            remove.grid(row=0, column=3, padx=(4, 0))
+            remove.bind("<Button-1>", lambda _event, key=signal.key: self.remove_signal(key))
+            unit = f" ({signal.unit})" if signal.unit else ""
+            HoverToolTip(name, signal.label + unit)
+            HoverToolTip(swatch, signal.label + unit)
+            HoverToolTip(remove, "Remove from this graph")
+            for widget in (name, swatch):
+                widget.bind(
+                    "<Button-1>", lambda _event, key=signal.key: self._toggle_visible(key)
+                )
+            self._trace_rows.append((name, signal, (check, swatch, remove)))
+        if not self._selected:
+            ttk.Label(
+                self._trace_list.content, text="No traces yet", foreground=MUTED_TEXT
+            ).grid(row=0, column=0, sticky="w", pady=(2, 0))
+        self._show_visibility()
+        self._fit_trace_names()
+        self.configure(
+            text=panel_title(
+                self._selected.values(),
+                self._title if self._default_signals is not None else None,
+            )
+        )
+
+    def _toggle_visible(self, key: tuple[str, str]) -> None:
+        variable = self._visible[key]
+        variable.set(not variable.get())
+        self._visibility_changed()
+
+    def _visibility_changed(self) -> None:
+        self._show_visibility()
+        self.refresh()
+
+    def _show_visibility(self) -> None:
+        for name, signal, _others in self._trace_rows:
+            shown = self._visible[signal.key].get()
+            name.configure(foreground="" if shown else MUTED_TEXT)
+
+    def _fit_trace_names(self) -> None:
+        """Shorten names with an ellipsis to the list's width."""
+
+        width = self._trace_list.content.winfo_width()
+        if width <= 1:
+            return
+        measure = tkfont.nametofont("TkDefaultFont").measure
+        for name, signal, others in self._trace_rows:
+            fixed = sum(widget.winfo_reqwidth() for widget in others) + 12
+            name.configure(text=fitted_label(signal, width - fixed, measure))
+
+    # Navigation -----------------------------------------------------------
 
     def _zoom(self, event: tk.Event) -> str:
         if self._view_start is None or self._view_end is None:
@@ -968,7 +1167,7 @@ class LiveDashboardWindow:
         count.bind("<Return>", lambda _event: self._apply_layout())
         ttk.Label(
             header,
-            text="Mouse wheel: zoom time  •  drag: pan  •  Reset: return to live",
+            text="Mouse wheel: zoom time  •  drag: pan  •  tick Follow live to return to live",
         ).grid(row=0, column=3)
 
         self._body = ttk.Frame(self._window, padding=(8, 0, 8, 8))

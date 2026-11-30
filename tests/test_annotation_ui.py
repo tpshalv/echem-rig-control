@@ -340,8 +340,7 @@ def test_dashboard_picks_the_trace_under_the_cursor(root):
     root.geometry("800x500")
     root.update()
     for signal in signals:
-        panel._signal.set(signal.label)
-        panel._add_selected()
+        panel.add_signal(signal)
     root.update()
     panel.refresh()
     mapping = panel._renderer.mapping

@@ -7,7 +7,12 @@ import pytest
 from rig_control.ui.operation import annotation_ui
 from rig_control.ui.operation.annotation_overlay import PlotMapping
 from rig_control.ui.operation.annotation_ui import AnnotationHub
-from rig_control.ui.operation.dashboard_window import DashboardPanel, DashboardSignal, faded
+from rig_control.ui.operation.dashboard_window import (
+    NAVIGATION_HINT,
+    DashboardPanel,
+    DashboardSignal,
+    faded,
+)
 from rig_control.ui.operation.graph_reader import (
     GraphFrame,
     ReadPoint,
@@ -136,8 +141,7 @@ def make_panel(root, monkeypatch, opened):
     root.geometry("800x500")
     root.update()
     for signal in signals:
-        panel._signal.set(signal.label)
-        panel._add_selected()
+        panel.add_signal(signal)
     root.update()
     panel.refresh()
     return panel
@@ -161,7 +165,7 @@ def test_mode_buttons_are_exclusive_and_toggle_off(root, monkeypatch) -> None:
     press(panel, "note")
     assert panel.mode is None
     assert not panel._notes.adds_on_double_click
-    assert panel._mode_hint.cget("text") == ""
+    assert panel._mode_hint.cget("text") == NAVIGATION_HINT
 
 
 def test_double_click_adds_a_note_only_in_note_mode(root, monkeypatch) -> None:

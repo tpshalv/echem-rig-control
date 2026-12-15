@@ -215,6 +215,16 @@ class AddTemperatureProbeRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class AddManometerRequest:
+    device_id: str
+    hardware_label: str
+    purpose_label: str
+    timeout_seconds: float = 1.0
+    poll_interval_seconds: float = 1.0
+    keep_awake: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class AddEzoHumRequest:
     device_id: str
     hardware_label: str
@@ -223,6 +233,16 @@ class AddEzoHumRequest:
     timeout_seconds: float = 2.0
     poll_interval_seconds: float = 1.0
     include_dew_point: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class AddSht45Request:
+    device_id: str
+    hardware_label: str
+    purpose_label: str
+    serial_number: str
+    timeout_seconds: float = 1.0
+    poll_interval_seconds: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)

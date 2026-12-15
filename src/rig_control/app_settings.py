@@ -9,6 +9,7 @@ from rig_control.app_paths import experiments_directory, logs_directory
 #: reading settings never pulls in the device drivers that module needs.
 NATIVE = "native"
 PRESSURE_UNITS = (NATIVE, "bara", "psia", "kpaa", "mbara")
+DIFFERENTIAL_PRESSURE_UNITS = (NATIVE, "psi", "mbar", "kPa", "Pa", "inH2O")
 FLOW_UNITS = (NATIVE, "SCCM", "SLPM")
 CURRENT_UNITS = ("mA", "A")
 DENSITY_UNITS = ("mA/cm²", "A/cm²")
@@ -94,6 +95,10 @@ def _display_pressure_unit(value: object) -> AppSettingValue:
     return _one_of(value, PRESSURE_UNITS, "display pressure unit")
 
 
+def _display_differential_pressure_unit(value: object) -> AppSettingValue:
+    return _one_of(value, DIFFERENTIAL_PRESSURE_UNITS, "display differential pressure unit")
+
+
 def _display_flow_unit(value: object) -> AppSettingValue:
     return _one_of(value, FLOW_UNITS, "display flow unit")
 
@@ -136,6 +141,18 @@ SETTING_DEFINITIONS = (
         default="psia",
         validator=_display_pressure_unit,
         choices=PRESSURE_UNITS,
+    ),
+    SettingDefinition(
+        key="display_differential_pressure_unit",
+        label="Show differential pressures in",
+        description=(
+            "Manometer readings on every screen and CSV/Excel export. The raw log "
+            "keeps the unit the gauge reported with each reading; set the gauge's "
+            "own display to the same unit (its UNIT button) for the finest steps."
+        ),
+        default="psi",
+        validator=_display_differential_pressure_unit,
+        choices=DIFFERENTIAL_PRESSURE_UNITS,
     ),
     SettingDefinition(
         key="display_flow_unit",
@@ -371,6 +388,7 @@ class AppSettings:
             flow=str(self.values["display_flow_unit"]),
             current=str(self.values["display_current_unit"]),
             density=str(self.values["display_density_unit"]),
+            differential_pressure=str(self.values["display_differential_pressure_unit"]),
         )
 
     @property

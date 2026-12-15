@@ -23,6 +23,7 @@ import re
 from rig_control.atomic_replace import replace_atomically
 from rig_control.app_paths import calibrations_directory
 from rig_control.devices.atlas_ezo_hum.driver import AtlasEzoHum
+from rig_control.devices.sensirion_sht45.driver import SensirionSht45
 from rig_control.devices.linear_calibration import (
     Calibration,
     CalibrationPoint,
@@ -292,16 +293,21 @@ class CalibrationSettingsService:
         )
 
     def history(self, device_id: str) -> tuple[Calibration, ...]:
-        return self._calibrations.history(device_id)
+        return self._calibrations.history(self._calibration_id(device_id))
 
     def active_calibration(self, device_id: str) -> Calibration | None:
-        return self._calibrations.active_calibration(device_id)
+        return self._calibrations.active_calibration(self._calibration_id(device_id))
 
     def fit_candidate(
         self, device_id: str, name: str, operator: str, points: list[CalibrationPoint],
         notes: str = "",
     ) -> CalibrationCandidate:
-        return self._calibrations.fit_candidate(device_id, name, operator, points, notes)
+        return self._calibrations.fit_candidate(self._calibration_id(device_id), name, operator, points, notes)
+
+    def _calibration_id(self, device_id: str) -> str:
+        if device_id in self._manager.device_ids:
+            return getattr(self._manager.get(device_id), "calibration_id", device_id)
+        return device_id
 
     def accept(self, candidate: CalibrationCandidate) -> InstrumentSettingResult:
         try:
@@ -368,6 +374,6 @@ class HumidityCalibrationSettingsService(CalibrationSettingsService):
     ) -> None:
         super().__init__(
             manager, profile, calibrations or HumidityCalibrationService(),
-            device_type=AtlasEzoHum, require_write_access=require_write_access,
+            device_type=(AtlasEzoHum, SensirionSht45), require_write_access=require_write_access,
             event_sink=event_sink,
         )

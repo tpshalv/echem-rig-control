@@ -5,6 +5,8 @@ from rig_control.devices.kamoer_m1_stp.configuration import KamoerM1StpConfigura
 from rig_control.devices.pump import PumpLimits
 from rig_control.devices.tasi_ta612c.configuration import Ta612cConfiguration
 from rig_control.devices.atlas_ezo_hum.configuration import EzoHumConfiguration
+from rig_control.devices.sensirion_sht45.configuration import Sht45Configuration, DRIVER as SHT45_DRIVER
+from rig_control.devices.sensirion_sht45.protocol import USB_PRODUCT_ID as SHT45_USB_PID, USB_VENDOR_ID as SHT45_USB_VID
 
 from rig_control.rig_profile import (
     ConnectionDefinition,
@@ -28,6 +30,17 @@ from rig_control.ui.device_setup.types import (
     AddKamoerM1StpRequest,
     AddTemperatureProbeRequest,
     AddEzoHumRequest,
+    AddSht45Request,
+    AddManometerRequest,
+)
+from rig_control.devices.danoplus_manometer.configuration import (
+    CONNECTION_TYPE as MANOMETER_CONNECTION_TYPE,
+    DRIVER as MANOMETER_DRIVER,
+    ManometerConfiguration,
+)
+from rig_control.devices.danoplus_manometer.protocol import (
+    PRODUCT_ID as MANOMETER_PRODUCT_ID,
+    VENDOR_ID as MANOMETER_VENDOR_ID,
 )
 
 class DeviceProfileBuilder:
@@ -35,6 +48,31 @@ class DeviceProfileBuilder:
 
     def __init__(self, profile: RigProfile) -> None:
         self._profile = profile
+
+    def with_new_sht45(self, request: AddSht45Request) -> RigProfile:
+        if not isinstance(request, AddSht45Request):
+            raise TypeError("request must be an AddSht45Request")
+        device_id, hardware_label = self._validate_new_device_identity(request.device_id, request.hardware_label)
+        config = Sht45Configuration(device_id, request.serial_number.upper(), request.timeout_seconds)
+        for role in self._profile.device_roles:
+            if (role.driver == SHT45_DRIVER and role.expected_identity
+                    and role.expected_identity.serial_number == config.serial_number):
+                raise ValueError(f"SHT45 {config.serial_number} is already configured as {role.device_id}")
+        connection_id = self._unique_connection_id(f"sht45_usb_{device_id}")
+        connection = ConnectionDefinition(connection_id, "usb_hid", {
+            "vendor_id": SHT45_USB_VID, "product_id": SHT45_USB_PID,
+            "timeout_seconds": config.timeout_seconds,
+        })
+        settings = {"hardware_label": hardware_label}
+        if request.purpose_label.strip():
+            settings["purpose_label"] = request.purpose_label.strip()
+        role = DeviceRole(device_id, hardware_label, DeviceCapability.HUMIDITY_SENSOR, SHT45_DRIVER,
+                          backend=DeviceBackend.REAL, connection_id=connection_id, settings=settings,
+                          expected_identity=ExpectedDeviceIdentity(manufacturer="Sensirion", model="SHT45",
+                                                                   serial_number=config.serial_number),
+                          system="Gas handling", poll_interval_seconds=request.poll_interval_seconds)
+        return replace(self._profile, connections=self._profile.connections + (connection,),
+                       device_roles=self._profile.device_roles + (role,))
 
     def with_new_alicat(
         self,
@@ -421,6 +459,28 @@ class DeviceProfileBuilder:
         if request.purpose_label.strip():
             settings["purpose_label"] = request.purpose_label.strip()
         role = DeviceRole(device_id, hardware_label, DeviceCapability.TEMPERATURE_SENSOR, "tasi_ta612c", connection_id=connection_id, settings=settings, system="Thermal", poll_interval_seconds=request.poll_interval_seconds)
+        return replace(self._profile, connections=self._profile.connections + (connection,), device_roles=self._profile.device_roles + (role,))
+
+    def with_new_manometer(self, request: AddManometerRequest) -> RigProfile:
+        if not isinstance(request, AddManometerRequest):
+            raise TypeError("request must be an AddManometerRequest")
+        device_id, hardware_label = self._validate_new_device_identity(request.device_id, request.hardware_label)
+        configuration = ManometerConfiguration(device_id, None, float(request.timeout_seconds), request.keep_awake)
+        for role in self._profile.enabled_roles:
+            if role.driver == MANOMETER_DRIVER:
+                # Without a chosen HID path a second identical gauge is ambiguous.
+                raise ValueError(f"A DANOPLUS manometer is already configured as {role.device_id!r}")
+        connection_id = self._unique_connection_id(f"manometer_usb_{device_id}")
+        connection = ConnectionDefinition(connection_id, MANOMETER_CONNECTION_TYPE, {
+            "vendor_id": MANOMETER_VENDOR_ID, "product_id": MANOMETER_PRODUCT_ID,
+            "timeout_seconds": configuration.timeout_seconds,
+        })
+        settings = {"hardware_label": hardware_label, "keep_awake": configuration.keep_awake}
+        if request.purpose_label.strip():
+            settings["purpose_label"] = request.purpose_label.strip()
+        role = DeviceRole(device_id, hardware_label, DeviceCapability.PRESSURE_SENSOR_DIFFERENTIAL, MANOMETER_DRIVER,
+                          connection_id=connection_id, settings=settings, system="Gas flow",
+                          poll_interval_seconds=request.poll_interval_seconds)
         return replace(self._profile, connections=self._profile.connections + (connection,), device_roles=self._profile.device_roles + (role,))
 
     def with_new_ezo_hum(self, request: AddEzoHumRequest) -> RigProfile:

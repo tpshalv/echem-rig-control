@@ -64,6 +64,27 @@ The DHT11 is temporary and is not expected to be part of the permanent rig:
 Three-pin DHT11 modules can use different physical pin orders. Follow the
 signal labels on the particular module rather than relying on package order.
 
+## SHT45 humidity probes through ADM00559
+
+Use one Microchip ADM00559 MCP2221(A) USB breakout per SHT45. Set its J4
+VDD selection to 3.3 V before connecting the sensor. Connect the board's
+VDD, GND, SDA and SCL to the matching labelled sensor pins. Leave the board's
+separate 5 V output disconnected from the SHT45. The bare SHT45 supply limit
+is 3.6 V. Follow the pin labels on the particular sensor breakout.
+
+The ADM00559 has selectable 2.2 kOhm I2C pull-ups on SCL and SDA. Enable
+them when the SHT45 board has no suitable pull-ups. Check the sensor board's
+schematic before adding a second set. Keep the I2C wires short and run the
+longer distance over USB.
+
+In Device setup, choose Humidity sensor, then Sensirion SHT45 (MCP2221 USB).
+Use Scan USB bridges to select the physical sensor serial number. The app
+checks that serial number again whenever it connects. To replace an existing
+EZO-HUM role with the same device ID, remove that role in Device setup first,
+then add the SHT45 under the same ID. An existing EZO-HUM CO2 calibration
+is not transferred to a SHT45. Each SHT45's calibration is keyed by its
+sensor serial number.
+
 ## Permanent-installation notes
 
 - Keep mains and heater wiring physically separated from USB, sensor, and

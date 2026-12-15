@@ -20,6 +20,8 @@ from rig_control.ui.device_setup.dialogs.temperature_probe import TemperaturePro
 from rig_control.ui.device_setup.dialogs.kamoer_m1_stp import KamoerM1StpDialogs
 from rig_control.ui.device_setup.dialogs.guardian import GuardianDialogs
 from rig_control.ui.device_setup.dialogs.ezo_hum import EzoHumDialogs
+from rig_control.ui.device_setup.dialogs.sht45 import Sht45Dialogs
+from rig_control.ui.device_setup.dialogs.manometer import ManometerDialogs
 from rig_control.ui.device_setup.dialogs.power_supply import PowerSupplyDialogs
 
 
@@ -44,6 +46,8 @@ class DeviceSetupWindow:
         self._kamoer_m1_stp_dialogs = KamoerM1StpDialogs(context)
         self._guardian_dialogs = GuardianDialogs(context)
         self._ezo_hum_dialogs = EzoHumDialogs(context)
+        self._sht45_dialogs = Sht45Dialogs(context)
+        self._manometer_dialogs = ManometerDialogs(context)
         self._power_supply_dialogs = PowerSupplyDialogs(context)
         self._configure_window()
         self._create_widgets()
@@ -311,7 +315,8 @@ class DeviceSetupWindow:
             "Potentiostat": ("No direct potentiostat drivers installed",),
             "Hotplate": ("OHAUS Guardian 5000",),
             "Temperature probe": ("TA612C protocol (TA612C / DP-373 trial)",),
-            "Humidity sensor": ("Atlas Scientific EZO-HUM",),
+            "Humidity sensor": ("Atlas Scientific EZO-HUM", "Sensirion SHT45 (MCP2221 USB)"),
+            "Pressure sensor": ("DANOPLUS digital manometer (USB)",),
         }
         unavailable = {
             "No direct analytical instrument drivers installed",
@@ -387,6 +392,10 @@ class DeviceSetupWindow:
                 self._kamoer_m1_stp_dialogs._open_add_kamoer_m1_stp()
             elif selected == "Atlas Scientific EZO-HUM":
                 self._ezo_hum_dialogs._open_add_ezo_hum()
+            elif selected == "Sensirion SHT45 (MCP2221 USB)":
+                self._sht45_dialogs._open_add_sht45()
+            elif selected == "DANOPLUS digital manometer (USB)":
+                self._manometer_dialogs._open_add_manometer()
             else:
                 self._alicat_dialogs._open_scan_alicat()
 

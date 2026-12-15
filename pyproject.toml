@@ -12,7 +12,7 @@ dependencies = ["openpyxl>=3.1"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 build = ["pyinstaller>=6"]
-hardware = ["pyserial>=3.5", "pyvisa>=1.14", "pyvisa-py>=0.7.2"]
+hardware = ["pyserial>=3.5", "pyvisa>=1.14", "pyvisa-py>=0.7.2", "hidapi>=0.14"]
 
 [project.scripts]
 echem-rig-control = "rig_control.ui.home.window:main"

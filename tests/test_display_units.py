@@ -198,4 +198,4 @@ def test_a_recording_fixes_its_export_units_when_it_starts() -> None:
     )
     context = ApplicationSession._recording_context(session)
     assert json.loads(context["export_units"]) == {"pressure": "psia", "flow": "SLPM", "current": "A",
-                                                   "density": "mA/cm²"}
+                                                   "density": "mA/cm²", "differential_pressure": "psi"}

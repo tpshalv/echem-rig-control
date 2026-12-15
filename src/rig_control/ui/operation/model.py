@@ -40,6 +40,7 @@ from rig_control.devices.manager import DeviceManager
 from rig_control.experiment_recording import ExperimentRecorder
 from rig_control.flow.indicator import SOURCE as EXCESS_FLOW_SOURCE, STATE_EXCESS, STATE_EXCESS_AND_FE
 from rig_control.devices.atlas_ezo_hum.driver import AtlasEzoHum
+from rig_control.devices.sensirion_sht45.driver import SensirionSht45
 from rig_control.devices.linear_calibration import Calibration
 from rig_control.instrument_settings.calibration import (
     CalibrationService,
@@ -1432,12 +1433,12 @@ class OperationViewModel:
             device = self._device_manager.get(device_id)
             if isinstance(device, Pump):
                 service = self._pump_calibration_service
-            elif isinstance(device, AtlasEzoHum):
+            elif isinstance(device, (AtlasEzoHum, SensirionSht45)):
                 service = self._humidity_calibration_service
             else:
                 continue
             try:
-                calibration = service.active_calibration(device_id)
+                calibration = service.active_calibration(getattr(device, "calibration_id", device_id))
             except Exception:
                 continue
             if calibration is None:
@@ -1514,6 +1515,7 @@ class OperationViewModel:
         started_at: datetime | None = None,
         replace_existing: bool = False,
         experiment_id: str | None = None,
+        extra: dict[str, str] | None = None,
     ) -> OperationActionResult:
         """Start a manual recording, named and filed by ``plan_recording``.
 
@@ -1540,6 +1542,7 @@ class OperationViewModel:
                 electrolyser_id=electrolyser_id,
                 notes=notes,
                 experiment_id=experiment_id,
+                extra=extra,
             )
             experiment_id = metadata.experiment_id
             existing = existing_recording(root, experiment_id)

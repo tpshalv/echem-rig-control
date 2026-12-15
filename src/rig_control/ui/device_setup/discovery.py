@@ -5,10 +5,17 @@ from rig_control.devices.tasi_ta612c.configuration import (
     configuration_from_profile as ta612c_configuration_from_profile,
 )
 from rig_control.diagnostics.tasi_ta612c import read_probe
+from rig_control.devices.danoplus_manometer.configuration import (
+    DRIVER as MANOMETER_DRIVER,
+    configuration_from_profile as manometer_configuration_from_profile,
+)
+from rig_control.diagnostics.danoplus_manometer import read_manometer
 from rig_control.devices.atlas_ezo_hum.configuration import (
     configuration_from_profile as ezo_hum_configuration_from_profile,
 )
 from rig_control.diagnostics.atlas_ezo_hum import check_ezo_hum
+from rig_control.devices.sensirion_sht45.configuration import configuration_from_profile as sht45_configuration_from_profile
+from rig_control.diagnostics.sensirion_sht45 import check_sht45
 
 from rig_control.devices.kamoer_m1_stp.configuration import (
     configuration_from_profile as kamoer_m1_stp_configuration_from_profile,
@@ -73,6 +80,8 @@ class DeviceDiscovery:
         esp32_scanner: Esp32Scanner = discover_esp32,
         kamoer_m1_stp_checker: KamoerM1StpChecker = read_pump_state,
         ezo_hum_checker: EzoHumChecker = check_ezo_hum,
+        sht45_checker: Callable = check_sht45,
+        manometer_checker: Callable = read_manometer,
     ) -> None:
         self._profile_provider = profile_provider
         self._readiness = readiness
@@ -87,6 +96,8 @@ class DeviceDiscovery:
         self._esp32_scanner = esp32_scanner
         self.identify_kamoer_m1_stp = kamoer_m1_stp_checker
         self.identify_ezo_hum = ezo_hum_checker
+        self.identify_sht45 = sht45_checker
+        self.identify_manometer = manometer_checker
         self.serial_port_error = ""
 
     @property
@@ -216,6 +227,13 @@ class DeviceDiscovery:
                         f"{reading.channel}={reading.measurement.value:g} degC" for reading in readings
                     ),
                 )
+            elif role.driver == MANOMETER_DRIVER:
+                diagnostic = self.identify_manometer(
+                    manometer_configuration_from_profile(self._profile, device_id)
+                )
+                result = ReadinessCheckResult(
+                    True, f"{role.friendly_name} responded as a DANOPLUS manometer.", diagnostic.summary(),
+                )
             elif role.driver == "kamoer_m1_stp":
                 diagnostic = self.identify_kamoer_m1_stp(
                     kamoer_m1_stp_configuration_from_profile(self._profile, device_id)
@@ -240,6 +258,11 @@ class DeviceDiscovery:
                         for item in diagnostic.readings
                     ),
                 )
+            elif role.driver == "sensirion_sht45":
+                diagnostic = self.identify_sht45(sht45_configuration_from_profile(self._profile, device_id))
+                result = ReadinessCheckResult(True, f"{role.friendly_name} responded as SHT45 {diagnostic.serial_number}.",
+                                              ", ".join(f"{r.channel}={r.measurement.value:g} {r.measurement.unit}"
+                                                        for r in diagnostic.readings))
             elif role.driver in {"esp32_json", "esp32_dht11", "lumel_re72"}:
                 diagnostic = self._esp32_checker(self._profile, device_id)
                 sensor_text = (

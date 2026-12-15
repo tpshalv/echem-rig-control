@@ -10,6 +10,7 @@ a current density the same way, once the cell's active area is entered.
 
 from rig_control.cell_area import CellArea, RECORDED_DENSITY_UNIT
 from rig_control.devices.atlas_ezo_hum.driver import AtlasEzoHum
+from rig_control.devices.sensirion_sht45.driver import SensirionSht45
 from rig_control.devices.measurement_source import DeviceMeasurement
 from rig_control.devices.power_supply import PowerSupply
 from rig_control.devices.pump import Pump
@@ -62,13 +63,16 @@ class CalibratedChannels:
         frozen, metadata = {}, []
         for device_id in manager.device_ids:
             device = manager.get(device_id)
-            service = self._pumps if isinstance(device, Pump) else self._humidity if isinstance(device, AtlasEzoHum) else None
+            service = self._pumps if isinstance(device, Pump) else self._humidity if isinstance(device, (AtlasEzoHum, SensirionSht45)) else None
             if service is None:
                 continue
-            calibration = service.active_calibration(device_id)
+            calibration = service.active_calibration(getattr(device, "calibration_id", device_id))
             frozen[device_id] = calibration
             if calibration is not None:
-                metadata.append(service._to_dict(calibration))
+                entry = service._to_dict(calibration)
+                if isinstance(device, SensirionSht45):
+                    entry = entry | {"device_id": device_id, "sensor_serial_number": device.configuration.serial_number}
+                metadata.append(entry)
         self._frozen = frozen
         return {"calibrations_json": json.dumps(metadata)}
 
@@ -79,7 +83,7 @@ class CalibratedChannels:
             return self._with_current_density(readings)
         if isinstance(device, Pump):
             source, service, channel, unit = "speed_setpoint", self._pumps, PUMP_FLOW_CHANNEL, "mL/min"
-        elif isinstance(device, AtlasEzoHum):
+        elif isinstance(device, (AtlasEzoHum, SensirionSht45)):
             source, service, channel, unit = "humidity", self._humidity, CO2_HUMIDITY_CHANNEL, "%RH"
         else:
             return readings
@@ -87,7 +91,7 @@ class CalibratedChannels:
         if raw is None:
             return readings
         calibration = (self._frozen.get(device.device_id) if self._is_recording()
-                       else service.active_calibration(device.device_id))
+                       else service.active_calibration(getattr(device, "calibration_id", device.device_id)))
         if calibration is None:
             return readings
         value = calibration.fit.y_for_x(raw.value)

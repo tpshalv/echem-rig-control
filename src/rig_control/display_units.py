@@ -25,6 +25,7 @@ from enum import StrEnum
 import re
 
 from rig_control.devices.mass_flow_controller import mass_flow_unit_factor
+from rig_control.devices.differential_pressure import differential_unit_factor, is_differential_unit
 from rig_control.devices.pressure_controller import absolute_unit_factor
 
 #: Selectable on the settings screen. "native" leaves the instrument's own
@@ -33,6 +34,8 @@ from rig_control.devices.pressure_controller import absolute_unit_factor
 #: the BPR work deliberately removed.
 NATIVE = "native"
 PRESSURE_UNITS = (NATIVE, "bara", "psia", "kpaa", "mbara")
+#: Pressure differences (a manometer's two ports): no absolute/gauge question.
+DIFFERENTIAL_PRESSURE_UNITS = (NATIVE, "psi", "mbar", "kPa", "Pa", "inH2O")
 FLOW_UNITS = (NATIVE, "SCCM", "SLPM")
 #: Currents are always stored and commanded in A; mA is display and entry only.
 CURRENT_UNITS = ("mA", "A")
@@ -48,9 +51,11 @@ _TYPED_PRESSURE = {"bara", "psia", "kpaa", "mbara", "paa"}
 
 #: Which recorded channels are which quantity, for the screens, graphs and exports
 #: alike.  Volumetric flow and the totaliser are different quantities and are
-#: left alone, as are differential pressures.
+#: left alone.
 ABSOLUTE_PRESSURE_CHANNELS = frozenset({"absolute_pressure", "pressure_setpoint_absolute"})
 MASS_FLOW_CHANNELS = frozenset({"mass_flow", "setpoint", "excess_flow"})
+#: Differential pressure sensors' channel; recognised only with a differential unit.
+DIFFERENTIAL_PRESSURE_CHANNELS = frozenset({"pressure"})
 CURRENT_CHANNELS = frozenset({"current", "current_limit"})
 #: rig_control.calibrated_channels.CURRENT_DENSITY_CHANNEL (not imported: drivers only here).
 DENSITY_CHANNEL = "current_density"
@@ -63,6 +68,7 @@ class Quantity(StrEnum):
     FLOW = "flow"
     CURRENT = "current"
     DENSITY = "current density"
+    DIFFERENTIAL_PRESSURE = "differential pressure"
 
 
 def _factor(quantity: Quantity, unit: str) -> float:
@@ -72,6 +78,8 @@ def _factor(quantity: Quantity, unit: str) -> float:
         return absolute_unit_factor(key)
     if quantity is Quantity.FLOW:
         return mass_flow_unit_factor(key)
+    if quantity is Quantity.DIFFERENTIAL_PRESSURE:
+        return differential_unit_factor(key)
     table = _CURRENT_FACTORS if quantity is Quantity.CURRENT else _DENSITY_FACTORS
     try:
         return table[key]
@@ -89,6 +97,8 @@ def reading_quantity(channel: str, unit: str) -> "Quantity | None":
         return Quantity.PRESSURE
     if channel in MASS_FLOW_CHANNELS:
         return Quantity.FLOW
+    if channel in DIFFERENTIAL_PRESSURE_CHANNELS and is_differential_unit(unit):
+        return Quantity.DIFFERENTIAL_PRESSURE
     return None
 
 
@@ -136,10 +146,12 @@ class DisplayUnits:
     flow: str = "SCCM"
     current: str = "mA"
     density: str = "mA/cm²"
+    differential_pressure: str = "psi"
 
     def __post_init__(self) -> None:
         for name, allowed in (("pressure", PRESSURE_UNITS), ("flow", FLOW_UNITS), ("current", CURRENT_UNITS),
-                              ("density", DENSITY_UNITS)):
+                              ("density", DENSITY_UNITS),
+                              ("differential_pressure", DIFFERENTIAL_PRESSURE_UNITS)):
             value = getattr(self, name)
             if not isinstance(value, str) or _canonical(value, allowed) not in allowed:
                 raise ValueError(
@@ -149,7 +161,8 @@ class DisplayUnits:
 
     def unit_for(self, quantity: Quantity) -> str:
         return {Quantity.PRESSURE: self.pressure, Quantity.FLOW: self.flow, Quantity.CURRENT: self.current,
-                Quantity.DENSITY: self.density}[quantity]
+                Quantity.DENSITY: self.density,
+                Quantity.DIFFERENTIAL_PRESSURE: self.differential_pressure}[quantity]
 
     def show(self, value: float, unit: str, quantity: Quantity) -> tuple[float, str]:
         """Convert one value for display; a unit that can't be converted is shown as it is."""
@@ -163,7 +176,8 @@ class DisplayUnits:
         return self.show(float(value), unit, quantity)
 
     def as_dict(self) -> dict[str, str]:
-        return {"pressure": self.pressure, "flow": self.flow, "current": self.current, "density": self.density}
+        return {"pressure": self.pressure, "flow": self.flow, "current": self.current, "density": self.density,
+                "differential_pressure": self.differential_pressure}
 
     def show_pressure(self, value: float, unit: str) -> tuple[float, str]:
         """Convert one absolute pressure for display."""
@@ -221,7 +235,8 @@ class DisplayUnits:
             _factor(quantity, key)
         except ValueError:
             accepted = {Quantity.FLOW: "SCCM or SLPM", Quantity.CURRENT: "mA or A",
-                        Quantity.DENSITY: "mA/cm² or A/cm²"}.get(quantity, "")
+                        Quantity.DENSITY: "mA/cm² or A/cm²",
+                        Quantity.DIFFERENTIAL_PRESSURE: "psi, mbar, kPa, Pa or inH2O"}.get(quantity, "")
             raise ValueError(f"{typed!r} is not a {quantity.value} unit; use {accepted}") from None
         return typed.strip()
 

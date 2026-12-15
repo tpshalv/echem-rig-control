@@ -1,6 +1,6 @@
 """Linear calibration editor, hosted by the Settings window.
 
-One panel class serves both pump speed-to-flow and EZO-HUM CO2 RH
+One panel class serves both pump speed-to-flow and probe CO2 RH
 calibrations; only the wording differs. Enter a handful of measured
 (instrument, true) points, name the calibration (today's date by default),
 and review the fitted line and R^2 against the chart before deciding whether
@@ -60,7 +60,7 @@ HUMIDITY_PANEL_TEXT = CalibrationPanelText(
     title="Humidity calibration (CO2)",
     device_label="Probe:",
     instructions=(
-        "EZO-HUM probes read low in a CO2 ambient. Hold the probe over saturated salt "
+        "Calibrate this probe in a CO2 ambient. Hold the probe over saturated salt "
         "solutions under CO2, and enter what the probe reports against each salt's "
         "reference RH. Once accepted, every reading also records a CO2-corrected RH "
         "estimate next to the raw value."

@@ -3,6 +3,11 @@ from dataclasses import replace
 from pathlib import Path
 import re
 
+from rig_control.devices.danoplus_manometer.configuration import (
+    DRIVER as MANOMETER_DRIVER,
+    configuration_from_profile as manometer_configuration_from_profile,
+)
+from rig_control.devices.sensirion_sht45.configuration import configuration_from_profile as sht45_configuration_from_profile
 from rig_control.devices.tasi_ta612c.configuration import (
     configuration_from_profile as ta612c_configuration_from_profile,
 )
@@ -302,6 +307,10 @@ class ProfileEditor:
             )
         if role.driver == "tasi_ta612c":
             ta612c_configuration_from_profile(validation_profile, device_id)
+        elif role.driver == "sensirion_sht45":
+            sht45_configuration_from_profile(validation_profile, device_id)
+        elif role.driver == MANOMETER_DRIVER:
+            manometer_configuration_from_profile(validation_profile, device_id)
         elif role.driver == "kamoer_m1_stp":
             kamoer_m1_stp_configuration_from_profile(validation_profile, device_id)
         elif role.driver == "alicat":

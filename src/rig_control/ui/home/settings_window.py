@@ -25,7 +25,8 @@ class SettingsWindow:
         ("General", ("publish_interval_seconds",)),
         (
             "Units",
-            ("display_flow_unit", "display_pressure_unit", "display_current_unit", "display_density_unit"),
+            ("display_flow_unit", "display_pressure_unit", "display_differential_pressure_unit",
+             "display_current_unit", "display_density_unit"),
         ),
         (
             "Device reconnection",

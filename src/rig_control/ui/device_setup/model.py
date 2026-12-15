@@ -8,10 +8,17 @@ from rig_control.devices.tasi_ta612c.configuration import (
     configuration_from_profile as ta612c_configuration_from_profile,
 )
 from rig_control.diagnostics.tasi_ta612c import read_probe
+from rig_control.devices.danoplus_manometer.configuration import (
+    configuration_from_profile as manometer_configuration_from_profile,
+)
+from rig_control.diagnostics.danoplus_manometer import read_manometer
 from rig_control.devices.atlas_ezo_hum.configuration import (
     configuration_from_profile as ezo_hum_configuration_from_profile,
 )
 from rig_control.diagnostics.atlas_ezo_hum import check_ezo_hum
+from rig_control.devices.sensirion_sht45.configuration import configuration_from_profile as sht45_configuration_from_profile
+from rig_control.devices.sensirion_sht45.driver import discover_sht45
+from rig_control.diagnostics.sensirion_sht45 import check_sht45
 
 from rig_control.devices.kamoer_m1_stp.configuration import (
     configuration_from_profile as kamoer_m1_stp_configuration_from_profile,
@@ -45,7 +52,7 @@ from rig_control.ui.device_setup.types import (
     BPR_INSTALLATION_WARNING,
     EditDeviceRequest, ReadinessCheckResult, AlicatScanRow, AddAlicatRequest,
     AddKeithleyRequest, AddGuardianRequest, AddTemperatureProbeRequest,
-    AddEsp32Request, AddKamoerM1StpRequest, AddEzoHumRequest, SerialPortProvider, AlicatChecker,
+    AddEsp32Request, AddKamoerM1StpRequest, AddEzoHumRequest, AddSht45Request, AddManometerRequest, SerialPortProvider, AlicatChecker,
     AlicatProbe, AlicatScanner, KeithleyChecker, GuardianChecker, Esp32Checker, Esp32Scanner,
     KamoerM1StpChecker, EzoHumChecker, ProfileWriter,
 )
@@ -77,6 +84,9 @@ class DeviceSetupViewModel:
         esp32_scanner: Esp32Scanner = discover_esp32,
         kamoer_m1_stp_checker: KamoerM1StpChecker = read_pump_state,
         ezo_hum_checker: EzoHumChecker = check_ezo_hum,
+        sht45_checker: Callable = check_sht45,
+        sht45_scanner: Callable = discover_sht45,
+        manometer_checker: Callable = read_manometer,
         profile_writer: ProfileWriter = write_rig_profile,
     ) -> None:
         if not isinstance(profile, RigProfile):
@@ -92,7 +102,28 @@ class DeviceSetupViewModel:
             esp32_checker=esp32_checker, esp32_scanner=esp32_scanner,
             kamoer_m1_stp_checker=kamoer_m1_stp_checker,
             ezo_hum_checker=ezo_hum_checker,
+            sht45_checker=sht45_checker,
+            manometer_checker=manometer_checker,
         )
+        self._sht45_scanner = sht45_scanner
+
+    def scan_sht45(self) -> tuple[tuple[str, str], ...]:
+        return self._sht45_scanner()
+
+    def add_sht45_and_check(self, request: AddSht45Request) -> ReadinessCheckResult:
+        try:
+            candidate = DeviceProfileBuilder(self._profiles.profile).with_new_sht45(request)
+            configuration = sht45_configuration_from_profile(candidate, request.device_id.strip())
+            diagnostic = self._discovery.identify_sht45(configuration)
+            backup = self._profiles.commit(candidate)
+        except Exception as error:
+            return ReadinessCheckResult(False, "The SHT45 was not added because verification failed.",
+                                        f"{type(error).__name__}: {error}")
+        self._profiles.readiness[configuration.device_id] = "ready"
+        readings = ", ".join(f"{r.channel}={r.measurement.value:g} {r.measurement.unit}"
+                             for r in diagnostic.readings)
+        return ReadinessCheckResult(True, f"Added SHT45 {configuration.serial_number} as {configuration.device_id!r}.",
+                                    readings + (f" Previous profile backed up to {backup}." if backup else ""))
 
     @property
     def serial_port_error(self) -> str:
@@ -343,6 +374,20 @@ class DeviceSetupViewModel:
             f"Firmware: {diagnostic.identity.firmware_version}; mode: "
             f"{diagnostic.mode.name}",
         )
+
+    def add_manometer_and_check(self, request: AddManometerRequest) -> ReadinessCheckResult:
+        try:
+            candidate = DeviceProfileBuilder(self._profiles.profile).with_new_manometer(request)
+            configuration = manometer_configuration_from_profile(candidate, request.device_id.strip())
+            diagnostic = self._discovery.identify_manometer(configuration)
+            backup = self._profiles.commit(candidate)
+        except Exception as error:
+            return ReadinessCheckResult(False, "The manometer was not added because its check or validation failed.", f"{type(error).__name__}: {error}")
+        self._profiles.readiness[configuration.device_id] = "ready"
+        label = candidate.get_role(configuration.device_id).friendly_name
+        return ReadinessCheckResult(
+            True, f"Added {label!r} as {configuration.device_id!r}.",
+            diagnostic.summary() + (f" Previous profile backed up to {backup}." if backup else ""))
 
     def add_temperature_probe_and_check(
         self, request: AddTemperatureProbeRequest,

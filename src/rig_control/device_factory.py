@@ -8,6 +8,13 @@ from rig_control.devices.tasi_ta612c.configuration import (
 )
 from rig_control.devices.tasi_ta612c.driver import Ta612cTemperatureProbe
 from rig_control.devices.tasi_ta612c.protocol import Ta612cProtocol
+from rig_control.devices.danoplus_manometer.configuration import (
+    DRIVER as DANOPLUS_MANOMETER_DRIVER,
+    configuration_from_profile as manometer_configuration_from_profile,
+)
+from rig_control.devices.danoplus_manometer.driver import DanoplusManometer
+from rig_control.devices.danoplus_manometer.protocol import ManometerProtocol
+from rig_control.diagnostics.danoplus_manometer import create_transport as create_manometer_transport
 from rig_control.devices.kamoer_m1_stp.configuration import (
     configuration_from_profile as kamoer_m1_stp_configuration_from_profile,
 )
@@ -43,6 +50,8 @@ from rig_control.devices.manager import DeviceManager
 from rig_control.devices.esp32_controller import Esp32Controller
 from rig_control.devices.esp32_bus import Esp32Bus
 from rig_control.devices.esp32_dht11 import Esp32Dht11
+from rig_control.devices.sensirion_sht45.configuration import configuration_from_profile as sht45_configuration_from_profile
+from rig_control.devices.sensirion_sht45.driver import SensirionSht45
 from rig_control.devices.atlas_ezo_hum.configuration import (
     configuration_from_profile as ezo_hum_configuration_from_profile,
 )
@@ -166,6 +175,11 @@ def _create_device(
     keithley_2280s_nplc: float | None = None,
 ) -> Device:
     if role.backend is DeviceBackend.REAL:
+        if role.driver == "sensirion_sht45" and role.capability is DeviceCapability.HUMIDITY_SENSOR:
+            try:
+                return SensirionSht45(sht45_configuration_from_profile(profile, role.device_id))
+            except (KeyError, TypeError, ValueError) as error:
+                raise DeviceFactoryError(f"Invalid SHT45 configuration: {error}") from error
         if role.driver == "tasi_ta612c":
             try:
                 configuration = ta612c_configuration_from_profile(profile, role.device_id)
@@ -173,6 +187,14 @@ def _create_device(
                 return Ta612cTemperatureProbe(configuration, Ta612cProtocol(transport, configuration.timeout_seconds))
             except (KeyError, TypeError, ValueError) as error:
                 raise DeviceFactoryError(f"Invalid temperature-probe configuration: {error}") from error
+
+        if role.driver == DANOPLUS_MANOMETER_DRIVER:
+            try:
+                configuration = manometer_configuration_from_profile(profile, role.device_id)
+                return DanoplusManometer(configuration, ManometerProtocol(
+                    create_manometer_transport(configuration), configuration.timeout_seconds))
+            except (KeyError, TypeError, ValueError) as error:
+                raise DeviceFactoryError(f"Invalid manometer configuration: {error}") from error
 
         if role.driver == "kamoer_m1_stp":
             try:

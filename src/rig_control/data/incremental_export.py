@@ -335,7 +335,11 @@ def export_units(metadata: dict) -> "DisplayUnits | None":
     if not raw:
         return None
     try:
-        return DisplayUnits(**(json.loads(raw) if isinstance(raw, str) else raw))
+        stored = dict(json.loads(raw) if isinstance(raw, str) else raw)
+        # Runs started before differential pressures had a display unit keep
+        # theirs as recorded, so re-exporting an old run never changes it.
+        stored.setdefault("differential_pressure", "native")
+        return DisplayUnits(**stored)
     except (TypeError, ValueError):
         return None  # Unreadable: instrument units are always truthful.
 

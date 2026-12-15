@@ -9,13 +9,14 @@ recorded values. Each CO replaces the CO2 it came from, so only H2 adds net gas:
 excess flow is the H2 indicator. FE is a rough extra output; see decision 0024.
 """
 from dataclasses import replace
+from datetime import UTC, datetime
 import json
 from threading import RLock
 
 from rig_control.data.records import MeasurementRecord
 from rig_control.devices.mass_flow_controller import convert_mass_flow
 from rig_control.devices.power_supply import PowerSupply
-from rig_control.flow.calibration import LeakCheckStore
+from rig_control.flow.calibration import LeakCheckStore, load_preferences, write_json
 from rig_control.models import Measurement, Quality
 
 SOURCE = "excess_flow"
@@ -25,6 +26,8 @@ MAXIMUM_READING_AGE_SECONDS = 15.
 MINIMUM_FE_CURRENT_AMPS = 0.01
 STATE_OFF, STATE_EXCESS, STATE_EXCESS_AND_FE = 0., 1., 2.
 STATE_UNIT = "0=off;1=excess;2=excess+FE"
+#: The choice of no leak calibration: excess flow is plain outlet minus inlet.
+NO_CALIBRATION = "none"
 ASSUMPTIONS = ["CO and H2 are the only products; their FE sums to 100%",
     "No correction for the CO2-set meter's response to CO, H2 or water vapour",
     "No correction for CO2 lost to carbonate",
@@ -42,13 +45,21 @@ def rough_fe(excess_sccm, current_a):
 
 class ExcessFlowIndicator:
     def __init__(self, manager, rig_profile_id, *, store=None, is_recording=lambda: False,
-                 is_paused=lambda: False, supply_id=""):
+                 is_paused=lambda: False, supply_id="", instruments=None, preferences_file=None):
         self.manager, self.rig_profile_id = manager, rig_profile_id
         self.store = store or LeakCheckStore()
         self.is_recording, self.is_paused = is_recording, is_paused
         self.lock = RLock()
         self.calibration = None
         self._supply_id = supply_id
+        #: () -> (inlet MFC ids, outlet ids), for excess flow without a calibration.
+        self._instruments = instruments or (lambda: ((), ()))
+        #: Remembers the operator's choice between sessions.
+        self._preferences_file = preferences_file
+        preferences = load_preferences(preferences_file) if preferences_file else {}
+        choice, chosen_at = preferences.get("calibration_choice"), preferences.get("calibration_chosen_at")
+        #: (calibration id or NO_CALIBRATION, UTC ISO time chosen), or None: newest.
+        self._choice = (choice, chosen_at) if choice and chosen_at else None
         self._latest = {}
         self._output_on = {}
         self._state = None
@@ -70,13 +81,81 @@ class ExcessFlowIndicator:
             self._supply_id = supply_id
             self._latest.clear()
 
+    def recent_calibrations(self, limit=10):
+        """Saved calibrations whose instruments are all on this rig, newest first."""
+        present = set(self.manager.device_ids)
+        return tuple(c for c in self.store.recent(self.rig_profile_id)
+                     if not set((*c["inlet_ids"], c["outlet_id"])) - present)[:limit]
+
+    def no_calibration(self):
+        """A stand-in for no leak calibration: outlet = inlet, so excess = outlet - inlet.
+
+        Inlets and outlet are those of the newest calibration when there is one,
+        otherwise every MFC and the first outlet meter or BPR. None if the rig
+        has no MFC or no outlet instrument.
+        """
+        newest = next(iter(self.recent_calibrations(1)), None)
+        if newest is not None:
+            inlets, outlet = list(newest["inlet_ids"]), newest["outlet_id"]
+        else:
+            inlet_ids, outlet_ids = self._instruments()
+            inlets = [key for key in inlet_ids if key not in outlet_ids]
+            outlet = next(iter(outlet_ids), "")
+        if not inlets or not outlet:
+            return None
+        return {"type": "none", "id": NO_CALIBRATION, "created_utc": None,
+                "notes": "No leak calibration: excess flow = outlet - total inlet",
+                "inlet_ids": inlets, "outlet_id": outlet,
+                "slope": 1.0, "intercept_sccm": 0.0, "rmse_sccm": 0.0, "points": []}
+
+    @property
+    def choice(self):
+        """The calibration id (or NO_CALIBRATION) chosen last, or None if never chosen."""
+        return None if self._choice is None else self._choice[0]
+
+    def choose(self, calibration_id):
+        """Use a saved calibration, or NO_CALIBRATION, from now until changed.
+
+        A leak check saved after this choice takes over, so a fresh check is
+        used without being chosen again; the next recording asks either way.
+        """
+        with self.lock:
+            if self.is_recording():
+                raise RuntimeError("The leak calibration is fixed during a recording")
+            if calibration_id != NO_CALIBRATION and calibration_id not in {
+                    c["id"] for c in self.recent_calibrations(limit=None)}:
+                raise ValueError(f"Unknown leak calibration {calibration_id!r}")
+            self._choice = (calibration_id, datetime.now(UTC).isoformat())
+            if self._preferences_file:
+                try:
+                    preferences = load_preferences(self._preferences_file)
+                    write_json(self._preferences_file, {
+                        **preferences, "calibration_choice": self._choice[0],
+                        "calibration_chosen_at": self._choice[1]})
+                except (OSError, ValueError):
+                    pass  # Remembering the choice is a convenience only.
+            self._refresh_calibration()
+
+    def _effective(self):
+        recent = self.recent_calibrations(limit=None)
+        newest = next(iter(recent), None)
+        if self._choice is None:
+            return newest
+        chosen, chosen_at = self._choice
+        try:
+            if newest is not None and (datetime.fromisoformat(newest["created_utc"])
+                                       > datetime.fromisoformat(chosen_at)):
+                return newest
+        except (TypeError, ValueError):
+            pass
+        if chosen == NO_CALIBRATION:
+            return self.no_calibration()
+        return next((c for c in recent if c["id"] == chosen), newest)
+
     def _refresh_calibration(self):
         # A recording keeps the calibration stored in its metadata until it stops.
         if not self.is_recording():
-            latest = self.store.latest(self.rig_profile_id)
-            if latest is not None and set((*latest["inlet_ids"], latest["outlet_id"])) - set(self.manager.device_ids):
-                latest = None
-            self.calibration = latest
+            self.calibration = self._effective()
 
     def current_calibration(self):
         with self.lock:

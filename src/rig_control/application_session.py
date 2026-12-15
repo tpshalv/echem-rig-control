@@ -90,7 +90,9 @@ class ApplicationSession:
         self.excess_flow = ExcessFlowIndicator(self.device_manager, profile.profile_id, store=leak_check_store,
             is_recording=lambda: self.experiment_recorder.is_recording,
             is_paused=lambda: self.leak_check.is_running,
-            supply_id=load_preferences(preferences_path(profile.profile_id)).get("supply_id", ""))
+            supply_id=load_preferences(preferences_path(profile.profile_id)).get("supply_id", ""),
+            instruments=lambda: (self.leak_check.inlets(), self.leak_check.outlets()),
+            preferences_file=preferences_path(profile.profile_id))
         self.polling_service = PollingService(
             self.device_manager,
             publish_interval_seconds=settings.publish_interval_seconds,

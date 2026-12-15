@@ -107,6 +107,27 @@ Recordings store the calibration, current source and formulas in metadata
 (`excess_flow_json`) and the Excel `Calibrations` sheet, so results can be
 recalculated without the calibration folder.
 
+## Choosing the calibration for each run (added 30 Nov 2026)
+
+Using the newest saved check without asking went wrong: a check from 17 Nov,
+made with no cell and a 60 sccm leak at 1.5 bar, was applied to runs on a
+rebuilt rig and reported about 62 sccm of excess flow where outlet minus inlet
+was 2-9 sccm.
+
+Starting a recording, manually or from a recipe, now asks which calibration to
+use. The dropdown lists this rig's saved checks, newest first, by date, age and
+notes, plus **None: excess flow = outlet - inlet** (slope 1, intercept 0; inlets
+and outlet from the newest check, else every MFC and the first outlet meter or
+BPR). The details show the line, outlet minus inlet at each flow, the outlet
+pressure during the check and flagged points; a check over 7 days old is
+flagged, and the outlet pressure now is shown for comparison. Cancel stops the
+start.
+
+The choice is remembered with the leak-check preferences, so the next run
+offers it first. A check saved after the choice takes over, so a fresh check is
+offered and used without choosing it again. The choice is fixed while
+recording, and stored with the run as before.
+
 ## How rough the FE is
 
 Use excess flow trends and comparisons between runs; do not treat FE as a

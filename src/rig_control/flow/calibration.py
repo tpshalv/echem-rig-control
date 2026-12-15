@@ -95,9 +95,13 @@ class LeakCheckStore:
 
     def latest(self, rig_profile_id):
         """Newest saved calibration for this rig, re-read at most every few seconds."""
+        return next(iter(self.recent(rig_profile_id)), None)
+
+    def recent(self, rig_profile_id):
+        """This rig's saved calibrations, newest first."""
         if monotonic() >= self._refresh_after:
             self._reload()
-        return next((c for c in self._calibrations if c.get("rig_profile_id") == rig_profile_id), None)
+        return tuple(c for c in self._calibrations if c.get("rig_profile_id") == rig_profile_id)
 
     def _reload(self):
         found, errors = [], []

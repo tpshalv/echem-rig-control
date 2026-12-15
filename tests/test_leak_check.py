@@ -753,3 +753,62 @@ def test_window_shows_saved_calibration_when_idle(tmp_path):
         if window:
             window.close()
         root.destroy()
+
+
+# Choosing the calibration for a run -------------------------------------------
+
+
+def saved_as(rig, check_id, created, **kwargs):
+    item = {**calibration(created=created, **kwargs), "id": check_id}
+    rig.store.save(rig.store.new_folder(created), item)
+    return item
+
+
+def test_no_calibration_choice_gives_plain_outlet_minus_inlet(tmp_path):
+    rig = bench(tmp_path)
+    saved_as(rig, "old", datetime.now(UTC)-timedelta(days=10), slope=1.03, intercept=-63.6)
+    prefs = tmp_path/"prefs.json"
+    indicator = indicate(rig, preferences_file=prefs)
+    indicator.choose("none")
+    values = derived(indicator.process(batch(datetime.now(UTC), *flows(200, 205))))
+    assert values["excess_flow"].value == pytest.approx(5)
+    # Remembered for the next session, and recorded with the run.
+    assert indicate(rig, preferences_file=prefs).choice == "none"
+    snapshot = json.loads(indicator.snapshot()["excess_flow_json"])["calibration"]
+    assert (snapshot["id"], snapshot["slope"], snapshot["intercept_sccm"]) == ("none", 1.0, 0.0)
+    assert snapshot["inlet_ids"] == ["inlet"] and snapshot["outlet_id"] == "outlet"
+
+
+def test_without_any_calibration_none_uses_every_mfc_and_the_outlet(tmp_path):
+    rig = bench(tmp_path)
+    indicator = indicate(rig, instruments=lambda: (rig.runner.inlets(), rig.runner.outlets()))
+    assert indicator.no_calibration()["inlet_ids"] == ["inlet"]
+    indicator.choose("none")
+    assert derived(indicator.process(batch(datetime.now(UTC), *flows(100, 96))))[
+        "excess_flow"].value == pytest.approx(-4)
+
+
+def test_an_older_check_can_be_chosen_until_a_newer_one_is_saved(tmp_path):
+    rig = bench(tmp_path)
+    now = datetime.now(UTC)
+    saved_as(rig, "older", now-timedelta(days=3), slope=.5)
+    saved_as(rig, "newer", now-timedelta(days=1), slope=.8)
+    indicator = indicate(rig)
+    assert [c["id"] for c in indicator.recent_calibrations()] == ["newer", "older"]
+    assert indicator.current_calibration()["id"] == "newer"  # Never chosen: the newest.
+    indicator.choose("older")
+    assert indicator.current_calibration()["id"] == "older"
+    saved_as(rig, "fresh", datetime.now(UTC)+timedelta(seconds=1), slope=.9)
+    rig.store._refresh_after = 0
+    assert indicator.current_calibration()["id"] == "fresh"
+    with pytest.raises(ValueError):
+        indicator.choose("missing")
+
+
+def test_the_choice_is_fixed_while_recording(tmp_path):
+    rig = bench(tmp_path)
+    saved_as(rig, "a", datetime.now(UTC)-timedelta(days=1))
+    recording = [True]
+    indicator = indicate(rig, is_recording=lambda: recording[0])
+    with pytest.raises(RuntimeError):
+        indicator.choose("none")

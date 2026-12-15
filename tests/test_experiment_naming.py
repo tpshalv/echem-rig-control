@@ -106,7 +106,7 @@ def test_recording_folder_and_exports_are_named_after_the_id(tmp_path) -> None:
         overview = {row[0]: row[1] for row in workbook["Overview"].values if len(row) > 1}
     finally:
         workbook.close()
-    assert overview["Experiment ID"] == folder.name
+    assert overview["Run ID"] == folder.name
     assert overview["Electrolyser ID"] == "B142"
 
 

@@ -21,6 +21,7 @@ from rig_control.data.experiment_naming import (
     existing_recording,
     make_experiment_id,
 )
+from rig_control.data.run_templates import list_run_templates
 from rig_control.ui.operation.electrolyser_dialog import ElectrolyserDialog
 from rig_control.remembered_values import RememberedValues
 from rig_control.models import Event, EventSeverity, EventSink
@@ -39,6 +40,8 @@ from rig_control.ui.operation.model import (
     OperationViewModel,
 )
 from rig_control.ui.operation.graph_data_dialog import GraphDataDialog
+from rig_control.ui.operation.leak_calibration_dialog import ask_leak_calibration
+from rig_control.ui.operation.run_details import conditions_extra, edit_run_details
 from rig_control.ui.operation.recorded_channels_dialog import RecordedChannelsDialog
 from rig_control.ui.operation.trend_window import TIME_RANGES, TrendWindow
 from rig_control.ui.operation.dashboard_window import (
@@ -71,6 +74,12 @@ class OperationWindow:
     ) -> None:
         self._root = root
         self._remembered = remembered
+        self._profile_name = profile_name
+        self._run_conditions: dict = {}
+        self._run_general: dict = {}
+        self._run_preconditions: dict = {}
+        self._run_description = ""
+        self._run_notes = ""
         self._id_preview_text = ""
         self._view_model = view_model
         self._event_sink = event_sink
@@ -126,6 +135,7 @@ class OperationWindow:
         if remembered is not None:
             self._entries["operator"].insert(0, remembered.get("operator"))
         self._refresh_electrolysers()
+        self._electrolyser_chosen()
         self._update_display()
         self._schedule_update()
 
@@ -268,19 +278,15 @@ class OperationWindow:
             command=self._copy_warnings,
         ).grid(row=2, column=0, sticky="w", pady=(6, 0))
 
-        recording = ttk.LabelFrame(body, text="EXPERIMENT RECORDING", padding=12)
+        recording = ttk.LabelFrame(body, text="RUN RECORDING", padding=12)
         recording.grid(row=1, column=1, sticky="nsew")
         recording.columnconfigure(1, weight=1)
-        # The experiment ID is built from these (initials, date, time,
-        # description) and previewed below them, so nobody types it. Runs
-        # are filed in the chosen electrolyser's folder inside the output.
+        # The experiment ID uses operator, start time and the description
+        # collected when starting; runs go in the chosen build's folder.
         fields = (
             (0, "Operator initials", "operator"),
             (1, "Electrolyser", "electrolyser"),
-            (2, "Active area", "area"),
-            (3, "Description", "description"),
             (5, "Output folder", "output"),
-            (6, "Start notes", "notes"),
         )
         self._entries: dict[str, ttk.Entry] = {}
         for row, label, key in fields:
@@ -295,14 +301,11 @@ class OperationWindow:
             )
             entry.grid(row=row, column=1, sticky="ew", padx=(8, 4), pady=2)
             self._entries[key] = entry
-        for key in ("operator", "description"):
+        for key in ("operator",):
             self._entries[key].bind(
                 "<KeyRelease>", lambda _event: self._refresh_id_preview()
             )
-        self._area_hint = ttk.Label(recording, text="cm²", foreground=MUTED_TEXT)
-        self._area_hint.grid(row=2, column=2, sticky="w", pady=2)
-        self._entries["area"].bind("<KeyRelease>", lambda _event: self._area_typed())
-        self._electrolyser_text = ""
+        self._electrolyser_text = None
         self._entries["electrolyser"].set(NO_ELECTROLYSER_FOLDER)
         self._entries["electrolyser"].bind(
             "<<ComboboxSelected>>", lambda _event: self._electrolyser_chosen()
@@ -320,10 +323,7 @@ class OperationWindow:
         )
         for column, button in enumerate(self._electrolyser_buttons):
             button.grid(row=0, column=column, padx=(0, 2))
-        area = self._view_model.cell_area.cm2
-        if area is not None:
-            self._entries["area"].insert(0, f"{area:g}")
-        ttk.Label(recording, text="Experiment ID:").grid(
+        ttk.Label(recording, text="Run ID:").grid(
             row=4, column=0, sticky="w", pady=2
         )
         # Wraps after "electrolyser /" rather than cutting off the run's ID.
@@ -375,19 +375,6 @@ class OperationWindow:
                 relx=x if x == 1 else 0, rely=y if y == 1 else 0,
                 x=4 if x == 2 else -4, y=4 if y == 2 else -4, anchor=anchor)
 
-    def _area_typed(self) -> None:
-        """Keep the area in step with the box; anything unreadable counts as none."""
-        try:
-            area, problem = parse_area(self._entries["area"].get()), ""
-        except ValueError as error:
-            area, problem = None, str(error)
-        self._view_model.cell_area.set(area)
-        self._area_hint.configure(
-            text="must be > 0" if problem else "cm²",
-            foreground=ERROR_TEXT if problem else MUTED_TEXT,
-        )
-        self._update_display()
-
     def _electrolyser_id(self) -> str:
         text = self._entries["electrolyser"].get().strip()
         return "" if text == NO_ELECTROLYSER_FOLDER else text
@@ -401,18 +388,20 @@ class OperationWindow:
         self._entries["electrolyser"].configure(values=(NO_ELECTROLYSER_FOLDER, *names))
 
     def _electrolyser_chosen(self) -> None:
-        """A different build needs its own area: the old one never carries over,
-        and the build's own area, if it has one, is filled in."""
+        """Apply this build's area to current density controls and recording."""
         text = self._electrolyser_id()
         if text == self._electrolyser_text or self._view_model.is_recording:
             return
         self._electrolyser_text = text
         build = load_electrolyser(self._run_folder()) if text else None
         area = build.area if build is not None else ""
-        if self._entries["area"].get() != area:
-            self._entries["area"].delete(0, "end")
-            self._entries["area"].insert(0, area)
-            self._area_typed()
+        self._run_general["project"] = build.details.get("project", "") if build else ""
+        try:
+            self._view_model.cell_area.set(parse_area(area))
+        except ValueError:
+            self._view_model.cell_area.set(None)
+            self._set_status(f"Electrolyser {text} has an invalid active area; edit its build details.")
+        self._update_display()
         self._refresh_id_preview()
 
     def _output_directory(self) -> str:
@@ -427,6 +416,8 @@ class OperationWindow:
             self._entries["output"].delete(0, "end")
             self._entries["output"].insert(0, full)
         self._refresh_electrolysers()
+        self._electrolyser_text = None
+        self._electrolyser_chosen()
         self._refresh_id_preview()
 
     def _run_folder(self):
@@ -621,6 +612,8 @@ class OperationWindow:
             recording_details=self.recording_details,
             plan_recording=self.plan_recipe_recording,
             recording_preview=self.recording_preview,
+            ask_run_details=self._ask_run_details,
+            confirm_leak_calibration=self.confirm_leak_calibration,
         )
 
         def close() -> None:
@@ -724,18 +717,23 @@ class OperationWindow:
             self._stop_recording()
             return
         operator = self._entries["operator"].get().strip()
-        description = self._entries["description"].get().strip()
+        run = self._ask_run_details(self._root)
+        if run is None:
+            return
+        description = run["description"]
         electrolyser_id = self._electrolyser_id()
         output_directory = self._output_directory()
-        notes = self._entries["notes"].get().strip()
+        notes = run["notes"]
         if self._view_model.active_area_forgotten(electrolyser_id) and not messagebox.askyesno(
             "No active area",
-            "No active area is entered, so this run will have no current density "
-            "and its record will not state the area.\n\nRecord anyway?",
+            "The selected electrolyser build has no active area, so this run will have no "
+            "current density and its record will not state the area.\n\n"
+            "Add the area to the build details, or record anyway?",
             icon="warning",
             parent=self._root,
         ):
-            self._entries["area"].focus_set()
+            return
+        if not self.confirm_leak_calibration(self._root, action="Start recording"):
             return
         # The time is fixed here, so the ID checked below is the one used.
         started_at = datetime.now(UTC)
@@ -770,10 +768,37 @@ class OperationWindow:
                 electrolyser_id=electrolyser_id,
                 output_directory=output_directory,
                 notes=notes,
+                extra=conditions_extra(run["conditions"], description, self._run_general,
+                                       self._run_preconditions),
                 started_at=started_at,
                 replace_existing=replace_existing,
             ),
         )
+
+    def confirm_leak_calibration(self, parent: tk.Misc, action: str = "Continue") -> bool:
+        """Ask which leak calibration the next recording's excess flow uses."""
+        try:
+            return ask_leak_calibration(parent, self._view_model.excess_flow,
+                                        now_text=self._outlet_pressure_now(), action=action)
+        except Exception as error:
+            messagebox.showerror("Leak calibration", str(error), parent=parent)
+            return False
+
+    def _outlet_pressure_now(self) -> str:
+        """The outlet pressure now, to compare with a calibration's."""
+        indicator = self._view_model.excess_flow
+        if indicator is None:
+            return ""
+        outlets = {c["outlet_id"] for c in indicator.recent_calibrations()}
+        none = indicator.no_calibration()
+        if none is not None:
+            outlets.add(none["outlet_id"])
+        parts = []
+        for outlet in sorted(outlets):
+            reading = self._view_model.latest_measurement(outlet, "absolute_pressure")
+            if reading is not None:
+                parts.append(f"{outlet} {reading.value:.2f} {reading.unit}")
+        return "Outlet pressure now: " + ", ".join(parts) if parts else ""
 
     def recording_preview(self) -> str:
         """``electrolyser / ID`` a recording would get now, or the one being recorded.
@@ -787,7 +812,7 @@ class OperationWindow:
             experiment_id = make_experiment_id(
                 self._entries["operator"].get(),
                 datetime.now(UTC),
-                self._entries["description"].get(),
+                self._run_description,
             )
         except ValueError:
             return "Enter operator initials"
@@ -802,14 +827,36 @@ class OperationWindow:
             self._id_preview_text = text
 
     def recording_details(self) -> dict[str, str]:
-        """Operator, electrolyser, description, notes and output folder, for recipe runs."""
-        details = {
-            key: self._entries[key].get().strip()
-            for key in ("operator", "description", "notes")
-        }
+        """Operator, build, pending run text and output folder, for recipe runs."""
+        details = {"operator": self._entries["operator"].get().strip(),
+                   "description": self._run_description, "notes": self._run_notes}
         details["output"] = self._output_directory()
         details["electrolyser"] = self._electrolyser_id()
         return details
+
+    def _current_run_conditions(self) -> dict:
+        return dict(self._run_conditions)
+
+    def _ask_run_details(self, parent: tk.Misc, recipe_name: str = "") -> dict | None:
+        general = dict(self._run_general)
+        if recipe_name and not general.get("protocol_or_recipe"):
+            general["protocol_or_recipe"] = recipe_name
+        updated = edit_run_details(parent, self._run_conditions,
+                                   electrolyser_id=self._electrolyser_id(),
+                                   operator=self._entries["operator"].get().strip(),
+                                   rig=self._profile_name, general=general,
+                                   preconditions=self._run_preconditions,
+                                   templates=list_run_templates(self._output_directory()),
+                                   template_root=self._output_directory(),
+                                   description=self._run_description, notes=self._run_notes)
+        if updated is not None:
+            self._run_conditions = updated["conditions"]
+            self._run_general = updated.get("general", self._run_general)
+            self._run_preconditions = updated.get("preconditions", self._run_preconditions)
+            self._run_description = updated["description"]
+            self._run_notes = updated["notes"]
+            self._refresh_id_preview()
+        return updated
 
     def plan_recipe_recording(self, started_at: datetime):
         """(folder, metadata) for a recipe run: the same naming and filing as here."""
@@ -824,6 +871,8 @@ class OperationWindow:
             electrolyser_id=details["electrolyser"],
             notes=details["notes"],
             experiment_type="recipe",
+            extra=conditions_extra(self._current_run_conditions(), details["description"],
+                                   self._run_general, self._run_preconditions),
         )
 
     def _stop_recording(self) -> None:
@@ -963,6 +1012,8 @@ class OperationWindow:
             self._entries["output"].delete(0, "end")
             self._entries["output"].insert(0, selected)
             self._refresh_electrolysers()
+            self._electrolyser_text = None
+            self._electrolyser_chosen()
             self._refresh_id_preview()
 
     def _open_live_dashboard(self) -> None:

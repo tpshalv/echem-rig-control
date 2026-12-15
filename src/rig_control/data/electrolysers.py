@@ -1,9 +1,8 @@
 """Electrolyser folders, which hold every run made on that electrolyser.
 
-The output folder holds one folder per electrolyser, named
-``BUILDER-E###-YYYY-MM`` (for example ``TPS-E057-2026-11``): the builder's
-initials, the builder's own three-digit build number and the month it was
-built. Runs go inside, named as in ``experiment_naming``; runs on no
+The output folder holds one folder per electrolyser. New builds use names
+such as ``TPS-E261215A``; older names such as ``TPS-E057-2026-11`` still
+work. Runs go inside, named as in ``experiment_naming``; runs on no
 electrolyser go in ``No-electrolyser``. Electrolyser names use hyphens only,
 so they never look like a run ID.
 
@@ -25,25 +24,60 @@ NO_ELECTROLYSER_FOLDER = "No-electrolyser"
 ELECTROLYSER_METADATA_KEY = "electrolyser_json"
 RECORD_FORMAT = 1
 
-#: The usual build details, in the order the form shows them. Any other
-#: field an electrolyser has is shown after these.
+#: Readable labels for build details in exported run overviews.
 DETAIL_FIELDS = (
     ("design", "Cell design / type"),
     ("active_area_cm2", "Active area (cm²)"),
+    ("project", "Project"),
+    ("aim", "Build / experiment aim"),
+    ("general_qc", "General QC"),
+    ("general_qc_details", "General QC details"),
+    ("cathode_id", "Cathode electrode ID"),
+    ("cathode_catalyst", "Cathode catalyst"),
+    ("cathode_ionomer", "Cathode ionomer"),
+    ("cathode_carbon", "Cathode carbon support"),
+    ("cathode_loading", "Cathode loading (mg/cm²)"),
+    ("cathode_gdl", "Cathode GDL / PTL"),
+    ("cathode_ink_catalyst", "Cathode ink catalyst amount"),
+    ("cathode_ink_ionomer", "Cathode ink ionomer amount"),
+    ("cathode_ink_carbon", "Cathode ink carbon amount"),
+    ("cathode_ink_ipa", "Cathode ink IPA amount"),
+    ("cathode_ink_water", "Cathode ink H₂O amount"),
+    ("cathode_qc", "Cathode QC"),
+    ("cathode_qc_details", "Cathode QC details"),
+    ("anode_id", "Anode electrode ID"),
     ("membrane", "Membrane"),
     ("anode_catalyst", "Anode catalyst"),
     ("anode_loading", "Anode loading (mg/cm²)"),
     ("anode_ptl", "Anode PTL"),
-    ("cathode_catalyst", "Cathode catalyst"),
-    ("cathode_loading", "Cathode loading (mg/cm²)"),
-    ("cathode_gdl", "Cathode GDL"),
+    ("anode_ionomer", "Anode ionomer"),
+    ("anode_carbon", "Anode carbon support"),
+    ("anode_ink_catalyst", "Anode ink catalyst amount"),
+    ("anode_ink_ionomer", "Anode ink ionomer amount"),
+    ("anode_ink_carbon", "Anode ink carbon amount"),
+    ("anode_ink_ipa", "Anode ink IPA amount"),
+    ("anode_ink_water", "Anode ink H₂O amount"),
+    ("anode_qc", "Anode QC"),
+    ("anode_qc_details", "Anode QC details"),
+    ("membrane_type", "Membrane type"),
+    ("membrane_supplier", "Membrane supplier"),
+    ("membrane_batch", "Membrane batch / ID"),
+    ("membrane_pretreatment", "Membrane pretreatment"),
+    ("membrane_qc", "Membrane QC"),
+    ("membrane_qc_details", "Membrane QC details"),
     ("gaskets", "Gaskets"),
+    ("cathode_gasket_thickness", "Cathode gasket thickness"),
+    ("anode_gasket_thickness", "Anode gasket thickness"),
     ("torque", "Torque (N·m)"),
+    ("cathode_salt", "Cathode-side salt / loading"),
+    ("assembly_qc", "Assembly QC"),
+    ("assembly_qc_details", "Assembly QC details"),
     ("notes", "Notes"),
 )
 AREA_FIELD = "active_area_cm2"
 #: Details specific to one build, so a copy starts without them.
 NOT_COPIED = frozenset({"notes"})
+QC_FIELDS = frozenset({"general_qc", "cathode_qc", "anode_qc", "membrane_qc", "assembly_qc"})
 
 _NAME = re.compile(r"^(?P<builder>[A-Za-z0-9]+)-E(?P<number>\d{3,})-(?P<year>\d{4})-(?P<month>\d{2})$")
 
@@ -95,7 +129,29 @@ def next_number(root: str | Path, builder: str) -> int:
 
 
 def suggest_name(root: str | Path, builder: str, built_on: date) -> str:
-    return make_electrolyser_name(builder, next_number(root, builder), built_on)
+    initials = builder_part(builder).upper()
+    if not initials:
+        raise ValueError("Enter the builder's initials.")
+    prefix = f"{initials}-E{built_on:%y%m%d}"
+    highest = 0
+    try:
+        names = (path.name for path in Path(root).iterdir() if path.is_dir())
+        for name in names:
+            if name.casefold().startswith(prefix.casefold()):
+                suffix = name[len(prefix):].upper()
+                if suffix.isalpha() and suffix.isascii():
+                    number = 0
+                    for letter in suffix:
+                        number = number * 26 + ord(letter) - 64
+                    highest = max(highest, number)
+    except OSError:
+        pass
+    number = highest + 1
+    suffix = ""
+    while number:
+        number, digit = divmod(number - 1, 26)
+        suffix = chr(65 + digit) + suffix
+    return prefix + suffix
 
 
 @dataclass(frozen=True)
@@ -160,7 +216,9 @@ class Electrolyser:
 
         return Electrolyser(
             name=name, builder=builder, built_on=built_on,
-            details={key: value for key, value in self.details.items() if key not in NOT_COPIED},
+            details={key: value for key, value in self.details.items()
+                     if key not in NOT_COPIED and key not in QC_FIELDS
+                     and not key.endswith("_qc") and not key.endswith("_qc_details")},
             copied_from=self.name,
         )
 
@@ -192,7 +250,7 @@ def latest_by(electrolysers: list[Electrolyser], builder: str) -> Electrolyser |
     own = [item for item in electrolysers if builder_part(item.builder).casefold() == wanted]
     if not own:
         return None
-    return max(own, key=lambda item: (item.number or 0, item.built_on or date.min))
+    return max(own, key=lambda item: (item.built_on or date.min, item.number or 0, item.name))
 
 
 def create_electrolyser(root: str | Path, electrolyser: Electrolyser) -> Path:

@@ -193,7 +193,7 @@ class OperationWindowV2(OperationWindow):
             ttk.Label(parent, text=label, style="Muted.Card.TLabel").grid(
                 row=row, column=0, sticky="w", padx=(0, 10), pady=2)
 
-        section(0, "Experiment recording", top=0)
+        section(0, "Run recording", top=0)
         run = ttk.Frame(panel, style="Plain.Card.TFrame")
         run.grid(row=1, column=0, sticky="ew")
         run.columnconfigure(1, weight=1)
@@ -216,22 +216,6 @@ class OperationWindowV2(OperationWindow):
         for column, button in enumerate(self._electrolyser_buttons, start=1):
             button.grid(row=0, column=column, padx=(4, 0))
 
-        field(run, 2, "Active area")
-        area_row = ttk.Frame(run, style="Plain.Card.TFrame")
-        area_row.grid(row=2, column=1, sticky="w", pady=2)
-        self._entries["area"] = ttk.Entry(area_row, width=7, justify="right")
-        self._entries["area"].pack(side="left")
-        self._area_hint = ttk.Label(area_row, text="cm²", style="Muted.Card.TLabel")
-        self._area_hint.pack(side="left", padx=(4, 0))
-
-        field(run, 3, "Description")
-        self._entries["description"] = ttk.Entry(run)
-        self._entries["description"].grid(row=3, column=1, sticky="ew", pady=2)
-
-        field(run, 4, "Start notes")
-        self._entries["notes"] = ttk.Entry(run)
-        self._entries["notes"].grid(row=4, column=1, sticky="ew", pady=2)
-
         section(2, "Saves to")
         saves = ttk.Frame(panel, style="Plain.Card.TFrame")
         saves.grid(row=3, column=0, sticky="ew")
@@ -243,16 +227,12 @@ class OperationWindowV2(OperationWindow):
         ttk.Button(saves, text="Browse…", style="Small.TButton",
                    command=self._browse_output).grid(row=1, column=1, padx=(4, 0))
 
-        for key in ("operator", "description"):
+        for key in ("operator",):
             self._entries[key].bind("<KeyRelease>", lambda _event: self._refresh_id_preview())
-        self._entries["area"].bind("<KeyRelease>", lambda _event: self._area_typed())
-        self._electrolyser_text = ""
+        self._electrolyser_text = None
         self._entries["electrolyser"].set(NO_ELECTROLYSER_FOLDER)
         self._entries["electrolyser"].bind("<<ComboboxSelected>>", lambda _event: self._electrolyser_chosen())
         self._entries["output"].bind("<FocusOut>", lambda _event: self._output_edited())
-        area = self._view_model.cell_area.cm2
-        if area is not None:
-            self._entries["area"].insert(0, f"{area:g}")
 
         actions = ttk.Frame(panel, style="Plain.Card.TFrame")
         actions.grid(row=4, column=0, sticky="ew", pady=(14, 0))
@@ -520,6 +500,8 @@ class OperationWindowV2(OperationWindow):
             recording_details=self.recording_details,
             plan_recording=self.plan_recipe_recording,
             recording_preview=self.recording_preview,
+            ask_run_details=self._ask_run_details,
+            confirm_leak_calibration=self.confirm_leak_calibration,
         )
 
         def close() -> None:

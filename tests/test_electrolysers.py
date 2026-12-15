@@ -19,6 +19,7 @@ from rig_control.data.electrolysers import (
     next_number,
     parse_name,
     run_folder,
+    suggest_name,
     update_electrolyser,
 )
 from rig_control.data.experiment_naming import existing_recording
@@ -62,6 +63,15 @@ def test_next_number_follows_the_builders_highest_and_never_reuses(tmp_path) -> 
     assert next_number(tmp_path / "missing", "TPS") == 1
 
 
+def test_new_build_ids_advance_within_the_day_and_do_not_reuse_letters(tmp_path) -> None:
+    day = date(2026, 12, 15)
+    assert suggest_name(tmp_path, "T.P.S", day) == "TPS-E261215A"
+    (tmp_path / "TPS-E261215A").mkdir()
+    (tmp_path / "TPS-E261215C").mkdir()
+    assert suggest_name(tmp_path, "tps", day) == "TPS-E261215D"
+    assert suggest_name(tmp_path, "TPS", date(2026, 12, 16)) == "TPS-E261216A"
+
+
 # --- the record ---
 
 def test_record_round_trips_and_keeps_fields_it_does_not_know(tmp_path) -> None:
@@ -102,6 +112,7 @@ def test_an_existing_electrolyser_is_never_overwritten(tmp_path) -> None:
 
 def test_a_copy_keeps_the_build_details_but_not_the_notes(tmp_path) -> None:
     build(tmp_path, "TPS-E001-2026-10", membrane="N115", notes="leaked at 2 bar",
+          membrane_qc="Concern", membrane_qc_details="Small crease at edge",
           **{"Membrane batch": "L42"})
     build(tmp_path, "TPS-E002-2026-11", membrane="N117")
     build(tmp_path, "JDS-E009-2026-11", builder="JDS", membrane="other")
@@ -249,7 +260,7 @@ def root():
         window.destroy()
 
 
-def test_new_build_form_suggests_the_next_name_and_copies_the_latest(root, tmp_path) -> None:
+def test_new_build_form_starts_blank_and_can_copy_a_previous_build(root, tmp_path) -> None:
     from rig_control.ui.operation.electrolyser_dialog import ElectrolyserDialog
 
     build(tmp_path, "TPS-E056-2026-10", membrane="N115", notes="old notes")
@@ -257,35 +268,104 @@ def test_new_build_form_suggests_the_next_name_and_copies_the_latest(root, tmp_p
     saved = []
     dialog = ElectrolyserDialog(root, tmp_path, operator="TPS", on_saved=saved.append, today=BUILT)
     try:
-        assert dialog._name.get() == "TPS-E057-2026-11"
-        assert dialog._source.get() == "TPS-E056-2026-10"
-        assert dialog.details() == {"membrane": "N115"}
+        assert dialog._name.get() == "TPS-E261103A"
+        assert dialog._source.get() == "(new build; start blank)"
+        assert dialog.details() == {}
+        assert [dialog._tabs.tab(tab, "text") for tab in dialog._tabs.tabs()] == [
+            "General", "Electrodes", "Membrane", "Assembly"]
+        assert dialog._detail_entries["cathode_qc"].get() == "Not Specified"
+        assert dialog._detail_entries["anode_qc"].get() == "Not Specified"
 
-        # Another builder: the suggestion and copy follow, until either is changed by hand.
+        # Another builder changes the ID suggestion; copying is an explicit choice.
         dialog._builder.delete(0, "end"); dialog._builder.insert(0, "JDS")
         dialog._builder_or_date_typed()
-        assert dialog._name.get() == "JDS-E003-2026-11"
-        assert dialog.details() == {"membrane": "JDS membrane"}
+        assert dialog._name.get() == "JDS-E261103A"
+        assert dialog.details() == {}
         dialog._builder.delete(0, "end"); dialog._builder.insert(0, "TPS")
         dialog._builder_or_date_typed()
+        dialog._source.set("TPS-E056-2026-10")
+        dialog._fill_details()
+        assert dialog.details() == {"membrane": "N115"}
 
         dialog._detail_entries["anode_loading"].insert(0, "2.0")
+        dialog._detail_entries["cathode_id"].insert(0, "C-42")
+        dialog._detail_entries["assembly_qc"].set("Minor")
+        dialog._qc_notes["assembly_qc"][0].insert("1.0", "Retorqued after leak check")
+        dialog._add_detail_row("custom.Cathode.Spray date", "Spray date", "Cathode", "2026-11-01")
         dialog._save()
     finally:
         dialog.close()
 
-    assert [item.name for item in saved] == ["TPS-E057-2026-11"]
-    created = load_electrolyser(tmp_path / "TPS-E057-2026-11")
-    assert created.details == {"membrane": "N115", "anode_loading": "2.0"}
+    assert [item.name for item in saved] == ["TPS-E261103A"]
+    created = load_electrolyser(tmp_path / "TPS-E261103A")
+    assert created.details == {"membrane": "N115", "anode_loading": "2.0",
+                               "cathode_id": "C-42", "assembly_qc": "Minor",
+                               "assembly_qc_details": "Retorqued after leak check",
+                               "custom.Cathode.Spray date": "2026-11-01"}
     assert (created.copied_from, created.built_on) == ("TPS-E056-2026-10", BUILT)
+
+
+def test_qc_details_appear_only_for_a_selected_flag(root, tmp_path) -> None:
+    from rig_control.ui.operation.electrolyser_dialog import ElectrolyserDialog
+
+    dialog = ElectrolyserDialog(root, tmp_path, operator="TPS", on_saved=lambda _item: None,
+                                today=BUILT)
+    try:
+        for key in ("general_qc", "cathode_qc", "anode_qc", "membrane_qc", "assembly_qc"):
+            flag = dialog._detail_entries[key]
+            note, panel = dialog._qc_notes[key]
+            assert flag.get() == "Not Specified"
+            assert not panel.grid_info()
+            flag.set("Minor")
+            flag.event_generate("<<ComboboxSelected>>")
+            assert panel.grid_info()
+            note.insert("1.0", f"Issue with {key}")
+            assert dialog.details()[f"{key}_details"] == f"Issue with {key}"
+            for issue in ("Severe", "Failure"):
+                flag.set(issue)
+                flag.event_generate("<<ComboboxSelected>>")
+                assert panel.grid_info()
+            flag.set("None")
+            flag.event_generate("<<ComboboxSelected>>")
+            assert not panel.grid_info()
+            assert dialog.details()[key] == "None"
+            assert f"{key}_details" not in dialog.details()
+            flag.set("Not Specified")
+            flag.event_generate("<<ComboboxSelected>>")
+            assert not panel.grid_info()
+            assert key not in dialog.details()
+    finally:
+        dialog.close()
+
+
+def test_legacy_qc_values_open_with_the_new_choices(root, tmp_path) -> None:
+    from rig_control.ui.operation.electrolyser_dialog import ElectrolyserDialog
+
+    folder = build(tmp_path, "TPS-E001-2026-11", general_qc="Pass",
+                   cathode_qc="Concern", cathode_qc_details="Edge damage",
+                   membrane_qc="Fail")
+    dialog = ElectrolyserDialog(root, tmp_path, operator="TPS", on_saved=lambda _item: None,
+                                existing=load_electrolyser(folder))
+    try:
+        assert dialog._detail_entries["general_qc"].get() == "None"
+        assert not dialog._qc_notes["general_qc"][1].grid_info()
+        assert dialog._detail_entries["cathode_qc"].get() == "Minor"
+        assert dialog._qc_notes["cathode_qc"][1].grid_info()
+        assert dialog.details()["cathode_qc_details"] == "Edge damage"
+        assert dialog._detail_entries["membrane_qc"].get() == "Failure"
+    finally:
+        dialog.close()
 
 
 def test_operation_lists_electrolysers_fills_the_area_and_files_the_run(root, tmp_path, monkeypatch) -> None:
     from rig_control.ui.operation.window import OperationWindow
 
-    build(tmp_path, "TPS-E001-2026-11", active_area_cm2="5")
+    build(tmp_path, "TPS-E001-2026-11", active_area_cm2="5", project="Catalyst screening")
     build(tmp_path, "TPS-E002-2026-11")
     monkeypatch.setattr("rig_control.ui.operation.window.RunReviewDialog", lambda *args, **kwargs: None)
+    monkeypatch.setattr("rig_control.ui.operation.window.edit_run_details", lambda *args, **kwargs: {
+        "description": "", "notes": "", "conditions": {"experiment_type": "Fixed conditions",
+                                                    "values": {}, "varied": [], "break_in": ""}})
     model = make_model()
     window = OperationWindow(root, model, profile_name="test", default_output_directory=str(tmp_path))
     try:
@@ -295,11 +375,12 @@ def test_operation_lists_electrolysers_fills_the_area_and_files_the_run(root, tm
         assert window.recording_preview().startswith("No-electrolyser / TPS_")
 
         box.set("TPS-E001-2026-11"); window._electrolyser_chosen()
-        assert window._entries["area"].get() == "5" and model.cell_area.cm2 == 5.0
+        assert "area" not in window._entries and model.cell_area.cm2 == 5.0
+        assert window._run_general["project"] == "Catalyst screening"
         assert window.recording_preview().startswith("TPS-E001-2026-11 / TPS_")
         assert window.recording_details()["electrolyser"] == "TPS-E001-2026-11"
         box.set("TPS-E002-2026-11"); window._electrolyser_chosen()
-        assert window._entries["area"].get() == ""  # Never carried over from another build.
+        assert model.cell_area.cm2 is None  # Never carried over from another build.
         box.set("TPS-E001-2026-11"); window._electrolyser_chosen()
 
         window._run_operation_action = lambda _description, action: action()

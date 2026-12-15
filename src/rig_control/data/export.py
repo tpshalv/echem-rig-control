@@ -7,6 +7,11 @@ from typing import Any
 
 from rig_control.atomic_replace import replace_atomically
 from rig_control.cell_area import AREA_METADATA_KEY
+from rig_control.data.run_conditions import (
+    FIELDS as RUN_CONDITION_FIELDS, GENERAL_METADATA_KEY as RUN_GENERAL_KEY,
+    METADATA_KEY as RUN_CONDITIONS_KEY, PRECONDITION_METADATA_KEY as RUN_PRECONDITIONS_KEY,
+    display_value,
+)
 from rig_control.data.electrolysers import AREA_FIELD, DETAIL_FIELDS, ELECTROLYSER_METADATA_KEY
 from rig_control.data.annotations import (
     Annotation,
@@ -269,7 +274,12 @@ def _electrolyser_rows(metadata: dict[str, Any]) -> list[tuple[str, str]]:
     details = build.get("details")
     for key, value in (details.items() if isinstance(details, dict) else ()):
         if key != AREA_FIELD:  # Already shown as the run's active area.
-            rows.append((f"Electrolyser: {labels.get(key, key)}", str(value)))
+            label = labels.get(key)
+            if label is None and key.startswith("custom."):
+                parts = key.split(".", 2)
+                if len(parts) == 3:
+                    label = f"{parts[1]}: {parts[2]}"
+            rows.append((f"Electrolyser: {label or key}", str(value)))
     return rows
 
 
@@ -360,20 +370,77 @@ def _write_xlsx(
     overview.column_dimensions["B"].width = 85
     overview.freeze_panes = "A4"
     overview.sheet_view.showGridLines = False
-    overview.append(cells(overview, ["Experiment export"]))
+    overview.append(cells(overview, ["Run export"]))
     overview.append([])
     overview.append(cells(overview, ["Field", "Value"], header=True))
     # The run review leads, so the first sheet answers "was this run any good?"
     overview.append(cells(overview, [
         "Overall QC", review.overall_qc_label if review else "Not reviewed"]))
-    overview.append(cells(overview, ["Experiment ID", metadata.get("experiment_id") or ""]))
+    overview.append(cells(overview, ["Run ID", metadata.get("experiment_id") or ""]))
     overview.append(cells(overview, [
         "Electrolyser ID", metadata.get("electrolyser_id") or "not recorded"]))
+    overview.append(cells(overview, ["Operator", metadata.get("operator") or ""]))
+    overview.append(cells(overview, ["Started at", metadata.get("started_at") or ""]))
+    overview.append(cells(overview, ["Short description",
+                                     metadata.get("extra", {}).get("description") or ""]))
     overview.append(cells(overview, [
         "Active area (cm²)", metadata.get("extra", {}).get(AREA_METADATA_KEY) or "not recorded"]))
     for label, value in _electrolyser_rows(metadata):
         overview.append(cells(overview, [label, value]))
+    try:
+        run_general = json.loads(metadata.get("extra", {}).get(RUN_GENERAL_KEY, "{}"))
+    except (TypeError, ValueError):
+        run_general = {}
+    if isinstance(run_general, dict):
+        for key, label in (("rig", "Rig"), ("project", "Project"),
+                           ("objective", "Objective / long description"),
+                           ("experiment_series", "Experiment series"),
+                           ("repeat_of", "Repeat of"),
+                           ("protocol_or_recipe", "Protocol or recipe")):
+            if run_general.get(key):
+                overview.append(cells(overview, [label, str(run_general[key])]))
+        custom = run_general.get("custom")
+        if isinstance(custom, dict):
+            for name, value in custom.items():
+                if value:
+                    overview.append(cells(overview, [f"General: {name}", str(value)]))
     overview.append(cells(overview, ["Start notes", metadata.get("notes") or ""]))
+    try:
+        run_conditions = json.loads(metadata.get("extra", {}).get(RUN_CONDITIONS_KEY, "{}"))
+    except (TypeError, ValueError):
+        run_conditions = {}
+    if isinstance(run_conditions, dict) and run_conditions:
+        overview.append(cells(overview, ["Experiment type", run_conditions.get("experiment_type", "")]))
+        if run_conditions.get("break_in"):
+            overview.append(cells(overview, ["Break-in procedure", run_conditions["break_in"]]))
+        values = run_conditions.get("values", {})
+        varied = run_conditions.get("varied", [])
+        if isinstance(values, dict):
+            for key, label, unit in RUN_CONDITION_FIELDS:
+                value = values.get(key)
+                if value or key in varied:
+                    overview.append(cells(overview, [f"Main: {label}", display_value(key, value or "", unit)
+                                                 + (" (varied)" if key in varied else "")]))
+        custom = run_conditions.get("custom")
+        if isinstance(custom, dict):
+            for name, value in custom.items():
+                if value:
+                    overview.append(cells(overview, [f"Settings: {name}", str(value)]))
+    try:
+        preconditions = json.loads(metadata.get("extra", {}).get(RUN_PRECONDITIONS_KEY, "{}"))
+    except (TypeError, ValueError):
+        preconditions = {}
+    if isinstance(preconditions, dict):
+        for key, label in (("purge_gas", "Purge gas"), ("purge_flow", "Purge flow rate (sccm)"),
+                           ("purge_duration", "Purge duration"),
+                           ("break_in", "Break-in procedure")):
+            if preconditions.get(key):
+                overview.append(cells(overview, [label, str(preconditions[key])]))
+        custom = preconditions.get("custom")
+        if isinstance(custom, dict):
+            for name, value in custom.items():
+                if value:
+                    overview.append(cells(overview, [f"Preconditioning: {name}", str(value)]))
     overview.append(cells(overview, ["End notes", review.end_notes if review else ""]))
     if review is not None:
         overview.append(cells(overview, [
@@ -406,11 +473,12 @@ def _write_xlsx(
             if key != "calibration":
                 sheet.append(cells(sheet, ["Excess flow", key, json.dumps(value, ensure_ascii=False)]))
     for key, value in metadata.items():
-        if key in {"notes", "experiment_id", "electrolyser_id"}:
+        if key in {"notes", "experiment_id", "electrolyser_id", "operator", "started_at"}:
             continue
         if key == "extra":
             for extra_key, extra_value in dict(value).items():
-                if extra_key not in {AREA_METADATA_KEY, ELECTROLYSER_METADATA_KEY}:
+                if extra_key not in {AREA_METADATA_KEY, ELECTROLYSER_METADATA_KEY, RUN_CONDITIONS_KEY,
+                                     RUN_GENERAL_KEY, RUN_PRECONDITIONS_KEY, "description"}:
                     overview.append(cells(overview, [f"extra.{extra_key}", extra_value]))
         else:
             overview.append(cells(overview, [key, value]))

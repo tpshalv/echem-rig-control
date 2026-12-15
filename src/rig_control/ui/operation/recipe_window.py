@@ -64,12 +64,17 @@ class RecipeBuilderWindow:
                  current_unit: str = "mA", display_units: DisplayUnits | None = None,
                  recording_details: Callable[[], dict[str, str]] | None = None,
                  plan_recording: Callable[[datetime], tuple[Path, ExperimentMetadata]] | None = None,
-                 recording_preview: Callable[[], str] | None = None) -> None:
+                 recording_preview: Callable[[], str] | None = None,
+                 ask_run_details: Callable[[tk.Misc, str], dict | None] | None = None,
+                 confirm_leak_calibration: Callable[[tk.Misc], bool] | None = None) -> None:
         self._root, self._runner, self._profile = root, runner, profile
+        #: Asks which leak calibration the run's excess flow uses; False cancels.
+        self._confirm_leak_calibration = confirm_leak_calibration or (lambda _parent: True)
         #: Operator, electrolyser, description, notes and output from Operation's panel.
         self._recording_details = recording_details or (lambda: {})
         #: Operation names and files every run, so recipe and manual runs match.
         self._plan_recording = plan_recording
+        self._ask_run_details = ask_run_details or (lambda _parent, _recipe_name: {})
         self._recording_preview = recording_preview or (lambda: "")
         self._rows: list[OutlineRow] = []
         self._selected: int | None = None
@@ -1042,10 +1047,14 @@ class RecipeBuilderWindow:
             self._plan_recording(datetime.now(UTC))
         except Exception as error:
             messagebox.showerror("Start recipe", str(error), parent=self._root); return
+        if self._ask_run_details(self._root, recipe.name) is None:
+            return
         if area is None and (details.get("electrolyser") or recipe_turns_output_on(recipe)) and not messagebox.askyesno(
                 "No active area", "No active area is entered, so this run will have no current density and its "
-                "record will not state the area.\n\nEnter it under Experiment Recording in Operation.\n\nRun anyway?",
+                "record will not state the area.\n\nAdd it to the electrolyser build details.\n\nRun anyway?",
                 icon="warning", parent=self._root):
+            return
+        if not self._confirm_leak_calibration(self._root):
             return
         summary = "\n".join("   • " + line for line in end_state_summary(
             self._end_state, self._all_roles, self._units, self._has_safe_state))

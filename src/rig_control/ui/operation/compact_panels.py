@@ -32,7 +32,7 @@ _STATE_EDITORS = frozenset({"boolean", "running", "mode", "direction"})
 
 
 class ScrollArea(ttk.Frame):
-    """A vertically scrolling frame; the scrollbar shows only when needed."""
+    """Show scrollbars as needed, including for a rig with many probe columns."""
 
     def __init__(self, parent: tk.Misc, *, background: str = PANEL) -> None:
         super().__init__(parent)
@@ -41,7 +41,8 @@ class ScrollArea(ttk.Frame):
         self._canvas = tk.Canvas(self, background=background, highlightthickness=0, borderwidth=0)
         self._canvas.grid(row=0, column=0, sticky="nsew")
         self._bar = ttk.Scrollbar(self, orient="vertical", command=self._canvas.yview)
-        self._canvas.configure(yscrollcommand=self._bar.set)
+        self._horizontal = ttk.Scrollbar(self, orient="horizontal", command=self._canvas.xview)
+        self._canvas.configure(yscrollcommand=self._bar.set, xscrollcommand=self._horizontal.set)
         self.inner = tk.Frame(self._canvas, background=background)
         self._window = self._canvas.create_window(0, 0, window=self.inner, anchor="nw")
         self.inner.bind("<Configure>", lambda _e: self._fit())
@@ -51,7 +52,14 @@ class ScrollArea(ttk.Frame):
             widget.bind("<Leave>", lambda _e: self._wheel(False), add="+")
 
     def _fit(self) -> None:
-        self._canvas.itemconfigure(self._window, width=self._canvas.winfo_width())
+        width = self._canvas.winfo_width()
+        content_width = self.inner.winfo_reqwidth()
+        self._canvas.itemconfigure(self._window, width=max(width, content_width))
+        if content_width > width > 1:
+            self._horizontal.grid(row=1, column=0, sticky="ew")
+        elif self._horizontal.winfo_ismapped():
+            self._horizontal.grid_remove()
+            self._canvas.xview_moveto(0)
         self._canvas.configure(scrollregion=self._canvas.bbox("all") or (0, 0, 0, 0))
         needed = self.inner.winfo_reqheight() > self._canvas.winfo_height() > 1
         if needed and not self._bar.winfo_ismapped():
@@ -74,7 +82,7 @@ class ScrollArea(ttk.Frame):
 class _CellWidgets:
     """The labels of one cell, updated in place."""
 
-    def __init__(self, frame: tk.Frame, value: tk.Label, extra: tk.Label | None,
+    def __init__(self, frame: tk.Frame, value: tk.Label | ttk.Button, extra: tk.Label | None,
                  control: tk.Label | None) -> None:
         self.frame, self.value, self.extra, self.control = frame, value, extra, control
         self.cell = Cell()
@@ -187,7 +195,10 @@ class QuantityGrid(tk.Frame):
             if cell.reading is not None and cell.control is not None:
                 control = tk.Label(top, background=PANEL, font=CAPTION_FONT, anchor="e")
                 control.pack(side="right", padx=(6, 0), pady=(3, 0))
-            value = tk.Label(top, background=PANEL, font=VALUE_FONT, anchor="e")
+            if line.key == "sht45_heater":
+                value = ttk.Button(top, style="Small.TButton")
+            else:
+                value = tk.Label(top, background=PANEL, font=VALUE_FONT, anchor="e")
             value.pack(side="right")
             if cell.reading is not None and (cell.reading.equivalent or not line.unit):
                 extra = tk.Label(frame, background=PANEL, foreground=FAINT, font=CAPTION_FONT,
@@ -206,7 +217,9 @@ class QuantityGrid(tk.Frame):
             if row is not None and row.writable:
                 self._on_edit(row, anchor)
 
-        if widgets.control is not None:
+        if isinstance(widgets.value, ttk.Button):
+            widgets.value.configure(command=lambda: edit(cell().control, widgets.value))
+        elif widgets.control is not None:
             # Value is a reading (double-click: trend); the small line below is its setting.
             widgets.value.bind("<Double-1>", lambda _e: self._trend(cell().reading))
             widgets.control.bind("<Button-1>", lambda _e: edit(cell().control, widgets.control))
@@ -259,6 +272,9 @@ class QuantityGrid(tk.Frame):
         assert main is not None
         level = severity(main)
         text = format_value(main)
+        if isinstance(widgets.value, ttk.Button):
+            _set(widgets.value, text=text, state="normal" if main.writable else "disabled")
+            return
         if cell.reading is None and cell.control is not None:
             self._paint_setting(widgets.value, cell.control, line)
         else:
@@ -310,7 +326,7 @@ class QuantityGrid(tk.Frame):
              cursor=cursor)
 
 
-def _set(widget: tk.Label, **options: object) -> None:
+def _set(widget: tk.Label | ttk.Button, **options: object) -> None:
     """Configure only what changed; reconfiguring a label is not free at 1 Hz × many cells."""
     changed = {name: value for name, value in options.items() if str(widget.cget(name)) != str(value)}
     if changed:

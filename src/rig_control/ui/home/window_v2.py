@@ -1,9 +1,7 @@
 """The v2 launcher: the classic home window with the v2 look and Operation screen.
 
-Started with ``echem-rig-control --ui v2`` (or ``ECHEM_RIG_UI=v2``).  Every
-other screen (Device Setup, Diagnostics, Settings) is the classic one, drawn
-in the v2 theme.  To drop v2, delete the ``*_v2`` modules and the ``--ui``
-option; to adopt it, make it the default and delete the classic ones.
+Home remembers a switch to Classic. Device Setup, Diagnostics and Settings
+share their implementations between the two layouts.
 
 The launcher itself is a small window: the active rig, then one tile per
 feature saying what it is for, with Operation as the main way in.
@@ -31,14 +29,16 @@ _TILES = (
 class HomeWindowV2(HomeWindow):
     apply_theme = staticmethod(apply_v2_theme)
     operation_window_class = OperationWindowV2
+    layout_switch_text = "Switch to Classic (V1)"
 
     def _create_widgets(self) -> None:
         root = self._root
         stamp = build_stamp()
         root.title("Echem Rig Control" + (f"  -  build {stamp}" if stamp else "") + "  (v2 layout)")
-        root.geometry("780x290")
-        root.minsize(640, 280)
+        root.geometry("780x310")
+        root.minsize(640, 300)
         main = ttk.Frame(root, padding=(20, 16, 20, 14))
+        self._main = main
         main.grid(row=0, column=0, sticky="nsew")
         main.columnconfigure(0, weight=1)
 

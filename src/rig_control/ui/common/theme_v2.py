@@ -1,7 +1,6 @@
 """The v2 look: compact, light, flat, one teal accent.
 
-Used only when the app is started with ``--ui v2`` (see ``ui/home/window.py``);
-the classic look in ``theme.py`` is untouched, so either can be run.
+Home defaults to this theme and offers the Classic layout in ``theme.py``.
 
 Two background levels give depth without boxes everywhere: a grey
 ``SURFACE`` behind everything and near-white ``PANEL`` cards for the

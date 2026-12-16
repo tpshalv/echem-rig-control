@@ -71,3 +71,18 @@ def test_close_all_features_destroys_settings_window() -> None:
 
     assert settings_child.destroyed is True
     assert window._settings_child is None
+
+
+def test_layout_defaults_to_v2_and_respects_preferences_and_overrides(tmp_path, monkeypatch):
+    from rig_control.remembered_values import RememberedValues
+    from rig_control.ui.home.window import _preferred_layout
+
+    monkeypatch.delenv("ECHEM_RIG_UI", raising=False)
+    path = tmp_path / "remembered.json"
+    preferences = RememberedValues(path)
+    assert _preferred_layout(None, preferences) == "v2"
+    preferences.set("ui_layout", "classic")
+    assert _preferred_layout(None, RememberedValues(path)) == "classic"
+    monkeypatch.setenv("ECHEM_RIG_UI", "v2")
+    assert _preferred_layout(None, preferences) == "v2"
+    assert _preferred_layout("classic", preferences) == "classic"

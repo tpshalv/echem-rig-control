@@ -33,8 +33,10 @@ class HomeWindow:
     #: The look and the Operation screen; ``HomeWindowV2`` swaps both.
     apply_theme = staticmethod(apply_blueprint_theme)
     operation_window_class = OperationWindow
+    layout_switch_text = "Switch to V2"
 
-    def __init__(self, root: tk.Tk, view_model: HomeViewModel) -> None:
+    def __init__(self, root: tk.Tk, view_model: HomeViewModel, *,
+                 switch_layout: Callable[[], None] | None = None) -> None:
         self.apply_theme(root)
         self._root = root
         self._view_model = view_model
@@ -54,10 +56,16 @@ class HomeWindow:
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
         self._create_widgets()
+        if switch_layout is not None:
+            self._layout_button = ttk.Button(
+                self._main, text=self.layout_switch_text, command=switch_layout,
+            )
+            self._layout_button.grid(row=0, column=0, sticky="e")
         self.refresh()
 
     def _create_widgets(self) -> None:
         main = ttk.Frame(self._root, padding=16)
+        self._main = main
         main.grid(row=0, column=0, sticky="nsew")
         main.columnconfigure(0, weight=1)
 
@@ -115,6 +123,10 @@ class HomeWindow:
         self._settings_button.configure(
             state="disabled" if self._view_model.feature_active else "normal"
         )
+        if hasattr(self, "_layout_button"):
+            self._layout_button.configure(
+                state="disabled" if self._view_model.feature_active or self._settings_child else "normal"
+            )
 
     def _select_profile(self) -> None:
         selected = filedialog.askopenfilename(
@@ -142,13 +154,13 @@ class HomeWindow:
             on_change=self.refresh,
         )
 
-        def close() -> None:
-            if self._settings_child is not None:
-                self._settings_child.destroy()
+        def settings_closed(event: tk.Event) -> None:
+            if event.widget is self._settings_child:
                 self._settings_child = None
-            self.refresh()
+                self.refresh()
 
-        self._settings_child.protocol("WM_DELETE_WINDOW", close)
+        self._settings_child.bind("<Destroy>", settings_closed, add="+")
+        self.refresh()
 
     def _open_diagnostics(self) -> None:
         child = self._begin_child(FEATURE_DIAGNOSTICS)
@@ -328,6 +340,11 @@ class HomeWindow:
             messagebox.showerror("Action failed", result.summary, parent=self._root)
 
 
+def _preferred_layout(explicit: str | None, remembered: RememberedValues) -> str:
+    choice = explicit or os.environ.get("ECHEM_RIG_UI") or remembered.get("ui_layout")
+    return "classic" if choice == "classic" else "v2"
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Start Echem Rig Control")
     parser.add_argument("--profile")
@@ -335,9 +352,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--selection")
     parser.add_argument(
         "--ui", choices=("classic", "v2"),
-        default=os.environ.get("ECHEM_RIG_UI", "classic"),
-        help="classic (default) or the v2 layout being tried out; "
-             "the ECHEM_RIG_UI environment variable sets the default",
+        help="Override the remembered Home layout (V2 by default) or ECHEM_RIG_UI",
     )
     parsed = parser.parse_args(arguments)
     profile_path = parsed.profile
@@ -363,12 +378,27 @@ def main(arguments: Sequence[str] | None = None) -> int:
         selection_path=selection_path,
     )
     root = tk.Tk()
-    window_class = HomeWindow
-    if parsed.ui == "v2":
-        from rig_control.ui.home.window_v2 import HomeWindowV2
+    from rig_control.ui.home.window_v2 import HomeWindowV2
 
-        window_class = HomeWindowV2
-    home_window = window_class(root, model)
+    remembered = RememberedValues(settings_directory() / "remembered.json")
+    native_theme = ttk.Style(root).theme_use()
+
+    def open_home(layout: str) -> HomeWindow:
+        window_class = HomeWindowV2 if layout == "v2" else HomeWindow
+        return window_class(root, model, switch_layout=switch_layout)
+
+    def switch_layout() -> None:
+        nonlocal home_window
+        if model.feature_active or home_window._settings_child is not None:
+            return
+        layout = "classic" if isinstance(home_window, HomeWindowV2) else "v2"
+        home_window._main.destroy()
+        root.option_clear()
+        ttk.Style(root).theme_use(native_theme)
+        home_window = open_home(layout)
+        remembered.set("ui_layout", layout)
+
+    home_window = open_home(_preferred_layout(parsed.ui, remembered))
 
     def close() -> None:
         confirmed = messagebox.askyesno(

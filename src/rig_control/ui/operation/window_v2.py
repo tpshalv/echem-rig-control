@@ -141,7 +141,9 @@ class OperationWindowV2(OperationWindow):
         ttk.Button(tools, text="Live dashboard", command=self._open_live_dashboard).pack(side="left", padx=(0, 6))
         ttk.Button(tools, text="Recipe builder", command=self._open_recipe_builder).pack(side="left", padx=(0, 6))
         if self._view_model.leak_check is not None and self._view_model.leak_check.available:
-            ttk.Button(tools, text="Leak check", command=self._open_leak_check).pack(side="left")
+            ttk.Button(tools, text="Leak check", command=self._open_leak_check).pack(side="left", padx=(0, 6))
+        if self._view_model.gas_chromatographs():
+            ttk.Button(tools, text="GC", command=self._open_gc_window).pack(side="left")
         controls.columnconfigure(4, weight=1)
         self._action_status = ttk.Label(controls, text="Ready", style="Muted.TLabel", anchor="e")
         self._action_status.grid(row=0, column=4, sticky="e", padx=(12, 0))

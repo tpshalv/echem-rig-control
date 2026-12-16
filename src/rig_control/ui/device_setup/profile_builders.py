@@ -32,6 +32,12 @@ from rig_control.ui.device_setup.types import (
     AddEzoHumRequest,
     AddSht45Request,
     AddManometerRequest,
+    AddGcRequest,
+)
+from rig_control.devices.agilent_990_gc.configuration import (
+    CONNECTION_TYPE as GC_CONNECTION_TYPE,
+    DRIVER as GC_DRIVER,
+    GcConfiguration,
 )
 from rig_control.devices.danoplus_manometer.configuration import (
     CONNECTION_TYPE as MANOMETER_CONNECTION_TYPE,
@@ -460,6 +466,33 @@ class DeviceProfileBuilder:
             settings["purpose_label"] = request.purpose_label.strip()
         role = DeviceRole(device_id, hardware_label, DeviceCapability.TEMPERATURE_SENSOR, "tasi_ta612c", connection_id=connection_id, settings=settings, system="Thermal", poll_interval_seconds=request.poll_interval_seconds)
         return replace(self._profile, connections=self._profile.connections + (connection,), device_roles=self._profile.device_roles + (role,))
+
+    def with_new_gc(self, request: AddGcRequest) -> RigProfile:
+        if not isinstance(request, AddGcRequest):
+            raise TypeError("request must be an AddGcRequest")
+        device_id, hardware_label = self._validate_new_device_identity(request.device_id, request.hardware_label)
+        configuration = GcConfiguration(device_id, request.host.strip(), int(request.port), 1,
+                                        float(request.timeout_seconds), request.wmod_path.strip())
+        for role in self._profile.enabled_roles:
+            if role.driver == GC_DRIVER and role.connection_id is not None:
+                connection = self._profile.get_connection(role.connection_id)
+                if (connection.parameters.get("host"), connection.parameters.get("port")) == (
+                        configuration.host, configuration.port):
+                    # One persistent connection, used by one worker only.
+                    raise ValueError(f"{configuration.host}:{configuration.port} is already used by {role.device_id!r}")
+        connection_id = self._unique_connection_id(f"gc_modbus_{device_id}")
+        connection = ConnectionDefinition(connection_id, GC_CONNECTION_TYPE, {
+            "host": configuration.host, "port": configuration.port, "unit_id": configuration.unit_id,
+            "timeout_seconds": configuration.timeout_seconds,
+        })
+        settings = {"hardware_label": hardware_label, "wmod_path": configuration.wmod_path}
+        if request.purpose_label.strip():
+            settings["purpose_label"] = request.purpose_label.strip()
+        role = DeviceRole(device_id, hardware_label, DeviceCapability.GAS_CHROMATOGRAPH, GC_DRIVER,
+                          connection_id=connection_id, settings=settings, system="Analysis",
+                          poll_interval_seconds=request.poll_interval_seconds)
+        return replace(self._profile, connections=self._profile.connections + (connection,),
+                       device_roles=self._profile.device_roles + (role,))
 
     def with_new_manometer(self, request: AddManometerRequest) -> RigProfile:
         if not isinstance(request, AddManometerRequest):

@@ -471,6 +471,27 @@ always recorded, and the active calibrations (name, notes, fit) are recorded
 in the run metadata as `calibrations_json` and summarised on the Excel
 overview.
 
+### Gas chromatograph
+
+The Agilent 990 Micro GC is read only over Modbus TCP (decisions/0031;
+`devices/agilent_990_gc/README.md`). Its driver decodes the register map
+from PROstation's `.wmod` export. `tracker.py` turns polls into run records:
+a change is saved as pending, confirmed after 3 unchanged polls, and replaced
+records are kept as transient. The tracker also produces events and health
+rows, and aligns injection times to the PC clock.
+
+`store.py` writes the GC's own runs, health and events. They go to a
+continuous archive (`<output>/GC/<device id>/`) and to `gc/` in the active
+recording. The shared journal gets the live channels, and one row of amounts
+per confirmed run.
+
+The connection (address, map file, poll interval) is in the rig profile.
+What the results mean is edited on Settings > Instruments > Gas
+chromatograph (`instrument_settings/gc.py`): peak labels, units, retention
+windows, code names, and the transit delay used to align results with the
+cell. Operation's GC button shows live status from the driver's cached
+snapshot.
+
 ## Simulation
 
 Simulation is a supported backend, not a temporary collection of throwaway tests.

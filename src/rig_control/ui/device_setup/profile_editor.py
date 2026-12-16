@@ -3,6 +3,10 @@ from dataclasses import replace
 from pathlib import Path
 import re
 
+from rig_control.devices.agilent_990_gc.configuration import (
+    DRIVER as GC_DRIVER,
+    configuration_from_profile as gc_configuration_from_profile,
+)
 from rig_control.devices.danoplus_manometer.configuration import (
     DRIVER as MANOMETER_DRIVER,
     configuration_from_profile as manometer_configuration_from_profile,
@@ -311,6 +315,8 @@ class ProfileEditor:
             sht45_configuration_from_profile(validation_profile, device_id)
         elif role.driver == MANOMETER_DRIVER:
             manometer_configuration_from_profile(validation_profile, device_id)
+        elif role.driver == GC_DRIVER:
+            gc_configuration_from_profile(validation_profile, device_id)
         elif role.driver == "kamoer_m1_stp":
             kamoer_m1_stp_configuration_from_profile(validation_profile, device_id)
         elif role.driver == "alicat":

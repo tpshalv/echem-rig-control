@@ -225,6 +225,18 @@ class AddManometerRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class AddGcRequest:
+    device_id: str
+    hardware_label: str
+    purpose_label: str
+    wmod_path: str
+    host: str = "192.168.100.100"
+    port: int = 502
+    timeout_seconds: float = 3.0
+    poll_interval_seconds: float = 2.0
+
+
+@dataclass(frozen=True, slots=True)
 class AddEzoHumRequest:
     device_id: str
     hardware_label: str

@@ -22,6 +22,7 @@ from rig_control.ui.device_setup.dialogs.guardian import GuardianDialogs
 from rig_control.ui.device_setup.dialogs.ezo_hum import EzoHumDialogs
 from rig_control.ui.device_setup.dialogs.sht45 import Sht45Dialogs
 from rig_control.ui.device_setup.dialogs.manometer import ManometerDialogs
+from rig_control.ui.device_setup.dialogs.gc import GcDialogs
 from rig_control.ui.device_setup.dialogs.power_supply import PowerSupplyDialogs
 
 
@@ -48,6 +49,7 @@ class DeviceSetupWindow:
         self._ezo_hum_dialogs = EzoHumDialogs(context)
         self._sht45_dialogs = Sht45Dialogs(context)
         self._manometer_dialogs = ManometerDialogs(context)
+        self._gc_dialogs = GcDialogs(context)
         self._power_supply_dialogs = PowerSupplyDialogs(context)
         self._configure_window()
         self._create_widgets()
@@ -311,7 +313,7 @@ class DeviceSetupWindow:
             "Peristaltic pump": ("Kamoer M1-STP",),
             "Analytical instrument": ("No direct analytical instrument drivers installed",),
             "Controller / autodiscovery": ("ESP32 controller (auto-discover)",),
-            "Gas chromatograph": ("No direct GC drivers installed",),
+            "Gas chromatograph": ("Agilent 990 Micro GC (Modbus TCP, read only)",),
             "Potentiostat": ("No direct potentiostat drivers installed",),
             "Hotplate": ("OHAUS Guardian 5000",),
             "Temperature probe": ("TA612C protocol (TA612C / DP-373 trial)",),
@@ -320,7 +322,6 @@ class DeviceSetupWindow:
         }
         unavailable = {
             "No direct analytical instrument drivers installed",
-            "No direct GC drivers installed",
             "No direct potentiostat drivers installed",
         }
 
@@ -394,6 +395,8 @@ class DeviceSetupWindow:
                 self._ezo_hum_dialogs._open_add_ezo_hum()
             elif selected == "Sensirion SHT45 (MCP2221 USB)":
                 self._sht45_dialogs._open_add_sht45()
+            elif selected == "Agilent 990 Micro GC (Modbus TCP, read only)":
+                self._gc_dialogs._open_add_gc()
             elif selected == "DANOPLUS digital manometer (USB)":
                 self._manometer_dialogs._open_add_manometer()
             else:

@@ -102,6 +102,7 @@ class OperationWindow:
         self._dashboard_window: LiveDashboardWindow | None = None
         self._recipe_window: tk.Toplevel | None = None
         self._leak_check_window = None
+        self._gc_window = None
         self._channel_trees: dict[str | None, ttk.Treeview] = {}
         self._tree_item_keys: dict[tuple[str | None, str], tuple[str, str]] = {}
         self._channel_rows: dict[tuple[str, str], OperationChannelRow] = {}
@@ -139,6 +140,13 @@ class OperationWindow:
         self._electrolyser_chosen()
         self._update_display()
         self._schedule_update()
+
+    def _open_gc_window(self) -> None:
+        from rig_control.ui.operation.gc_window import GcStatusWindow
+        if self._gc_window is not None and self._gc_window.window.winfo_exists():
+            self._gc_window.window.lift()
+        else:
+            self._gc_window = GcStatusWindow(self._root, self._view_model.gas_chromatographs)
 
     def _open_leak_check(self):
         from rig_control.ui.operation.leak_check_window import LeakCheckWindow
@@ -227,6 +235,9 @@ class OperationWindow:
         if self._view_model.leak_check is not None and self._view_model.leak_check.available:
             ttk.Button(controls, text="Leak check", command=self._open_leak_check).grid(
                 row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        if self._view_model.gas_chromatographs():
+            ttk.Button(controls, text="GC", command=self._open_gc_window).grid(
+                row=2, column=4, sticky="e", pady=(6, 0))
         self._build_override_controls(controls)
 
         left = ttk.Frame(body, style="Blueprint.TFrame")

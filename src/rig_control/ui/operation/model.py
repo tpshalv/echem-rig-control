@@ -40,6 +40,7 @@ from rig_control.devices.manager import DeviceManager
 from rig_control.experiment_recording import ExperimentRecorder
 from rig_control.flow.indicator import SOURCE as EXCESS_FLOW_SOURCE, STATE_EXCESS, STATE_EXCESS_AND_FE
 from rig_control.devices.atlas_ezo_hum.driver import AtlasEzoHum
+from rig_control.devices.agilent_990_gc.driver import Agilent990Gc
 from rig_control.devices.sensirion_sht45.driver import SensirionSht45
 from rig_control.devices.linear_calibration import Calibration
 from rig_control.instrument_settings.calibration import (
@@ -992,6 +993,10 @@ class OperationViewModel:
             return device_id
 
     def _expected_measurements(self, device_id: str, device: object) -> tuple[tuple[str, str, str], ...]:
+        if isinstance(device, Agilent990Gc):
+            return (("instrument_state", "GC state (code)", ""), ("running_time", "Run time", "s"),
+                    ("cabinet_temperature", "Cabinet temperature", "degC"),
+                    ("overall_alarm", "Overall alarm", ""))
         if isinstance(device, TemperatureProbe):
             return tuple((channel, self._labelled_channel_name(device_id, channel), "degC")
                          for channel in device.channels)
@@ -1066,6 +1071,8 @@ class OperationViewModel:
             return "Gas flow"
         if capability is DeviceCapability.PERISTALTIC_PUMP:
             return "Fluid handling"
+        if capability is DeviceCapability.GAS_CHROMATOGRAPH:
+            return "Analysis"
         return "Other"
 
     def _labelled_channel_name(self, device_id: str, channel: str) -> str:
@@ -1245,6 +1252,11 @@ class OperationViewModel:
         if channel in {"output_enabled", "regulation_mode"}:
             return unit
         return self._for_display(channel, 1.0, unit)[1]
+
+    def gas_chromatographs(self) -> tuple[Agilent990Gc, ...]:
+        """GCs in this session, for the live GC window (it reads their cached status)."""
+        return tuple(device for device_id in self._device_manager.device_ids
+                     if isinstance(device := self._device_manager.get(device_id), Agilent990Gc))
 
     def latest_measurement(
         self,

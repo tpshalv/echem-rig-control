@@ -28,6 +28,7 @@ class DeviceCapability(StrEnum):
     TEMPERATURE_CONTROLLER = "temperature_controller"
     HOTPLATE_STIRRER = "hotplate_stirrer"
     REMOTE_CONTROLLER = "remote_controller"
+    GAS_CHROMATOGRAPH = "gas_chromatograph"
 
 
 class DeviceBackend(StrEnum):

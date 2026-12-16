@@ -3,6 +3,8 @@ from rig_control.devices.pressure_controller import PressurePolicy
 from collections.abc import Callable, Mapping
 
 from rig_control.devices.base import Device
+from rig_control.devices.agilent_990_gc.build import create_gc
+from rig_control.devices.agilent_990_gc.configuration import DRIVER as AGILENT_990_GC_DRIVER
 from rig_control.devices.tasi_ta612c.configuration import (
     configuration_from_profile as ta612c_configuration_from_profile,
 )
@@ -174,6 +176,11 @@ def _create_device(
     pressure_policy: PressurePolicy | None = None,
     keithley_2280s_nplc: float | None = None,
 ) -> Device:
+    if role.driver == AGILENT_990_GC_DRIVER:
+        try:
+            return create_gc(profile, role.device_id, event_sink)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            raise DeviceFactoryError(f"Invalid Agilent 990 GC configuration: {error}") from error
     if role.backend is DeviceBackend.REAL:
         if role.driver == "sensirion_sht45" and role.capability is DeviceCapability.HUMIDITY_SENSOR:
             try:

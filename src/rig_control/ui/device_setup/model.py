@@ -12,6 +12,10 @@ from rig_control.devices.danoplus_manometer.configuration import (
     configuration_from_profile as manometer_configuration_from_profile,
 )
 from rig_control.diagnostics.danoplus_manometer import read_manometer
+from rig_control.diagnostics.agilent_990_gc import read_gc
+from rig_control.devices.agilent_990_gc.configuration import (
+    configuration_from_profile as gc_configuration_from_profile,
+)
 from rig_control.devices.atlas_ezo_hum.configuration import (
     configuration_from_profile as ezo_hum_configuration_from_profile,
 )
@@ -52,7 +56,7 @@ from rig_control.ui.device_setup.types import (
     BPR_INSTALLATION_WARNING,
     EditDeviceRequest, ReadinessCheckResult, AlicatScanRow, AddAlicatRequest,
     AddKeithleyRequest, AddGuardianRequest, AddTemperatureProbeRequest,
-    AddEsp32Request, AddKamoerM1StpRequest, AddEzoHumRequest, AddSht45Request, AddManometerRequest, SerialPortProvider, AlicatChecker,
+    AddEsp32Request, AddKamoerM1StpRequest, AddEzoHumRequest, AddSht45Request, AddManometerRequest, AddGcRequest, SerialPortProvider, AlicatChecker,
     AlicatProbe, AlicatScanner, KeithleyChecker, GuardianChecker, Esp32Checker, Esp32Scanner,
     KamoerM1StpChecker, EzoHumChecker, ProfileWriter,
 )
@@ -87,6 +91,7 @@ class DeviceSetupViewModel:
         sht45_checker: Callable = check_sht45,
         sht45_scanner: Callable = discover_sht45,
         manometer_checker: Callable = read_manometer,
+        gc_checker: Callable = read_gc,
         profile_writer: ProfileWriter = write_rig_profile,
     ) -> None:
         if not isinstance(profile, RigProfile):
@@ -104,6 +109,7 @@ class DeviceSetupViewModel:
             ezo_hum_checker=ezo_hum_checker,
             sht45_checker=sht45_checker,
             manometer_checker=manometer_checker,
+            gc_checker=gc_checker,
         )
         self._sht45_scanner = sht45_scanner
 
@@ -374,6 +380,23 @@ class DeviceSetupViewModel:
             f"Firmware: {diagnostic.identity.firmware_version}; mode: "
             f"{diagnostic.mode.name}",
         )
+
+    def add_gc_and_check(self, request: AddGcRequest) -> ReadinessCheckResult:
+        """Add the GC after one read-only read of its whole register map."""
+        try:
+            candidate = DeviceProfileBuilder(self._profiles.profile).with_new_gc(request)
+            configuration = gc_configuration_from_profile(candidate, request.device_id.strip())
+            diagnostic = self._discovery.identify_gc(configuration)
+            backup = self._profiles.commit(candidate)
+        except Exception as error:
+            return ReadinessCheckResult(False, "The GC was not added because its check or validation failed.",
+                                        f"{type(error).__name__}: {error}")
+        self._profiles.readiness[configuration.device_id] = "ready"
+        label = candidate.get_role(configuration.device_id).friendly_name
+        return ReadinessCheckResult(
+            True, f"Added {label!r} as {configuration.device_id!r}. Name its peaks in Settings > Instruments > "
+            "Gas chromatograph.",
+            diagnostic.summary() + (f" Previous profile backed up to {backup}." if backup else ""))
 
     def add_manometer_and_check(self, request: AddManometerRequest) -> ReadinessCheckResult:
         try:

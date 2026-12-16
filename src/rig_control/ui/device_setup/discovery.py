@@ -10,6 +10,11 @@ from rig_control.devices.danoplus_manometer.configuration import (
     configuration_from_profile as manometer_configuration_from_profile,
 )
 from rig_control.diagnostics.danoplus_manometer import read_manometer
+from rig_control.diagnostics.agilent_990_gc import read_gc
+from rig_control.devices.agilent_990_gc.configuration import (
+    DRIVER as GC_DRIVER,
+    configuration_from_profile as gc_configuration_from_profile,
+)
 from rig_control.devices.atlas_ezo_hum.configuration import (
     configuration_from_profile as ezo_hum_configuration_from_profile,
 )
@@ -82,6 +87,7 @@ class DeviceDiscovery:
         ezo_hum_checker: EzoHumChecker = check_ezo_hum,
         sht45_checker: Callable = check_sht45,
         manometer_checker: Callable = read_manometer,
+        gc_checker: Callable = read_gc,
     ) -> None:
         self._profile_provider = profile_provider
         self._readiness = readiness
@@ -98,6 +104,7 @@ class DeviceDiscovery:
         self.identify_ezo_hum = ezo_hum_checker
         self.identify_sht45 = sht45_checker
         self.identify_manometer = manometer_checker
+        self.identify_gc = gc_checker
         self.serial_port_error = ""
 
     @property
@@ -226,6 +233,11 @@ class DeviceDiscovery:
                     f"Identity: {identity}; " + ", ".join(
                         f"{reading.channel}={reading.measurement.value:g} degC" for reading in readings
                     ),
+                )
+            elif role.driver == GC_DRIVER:
+                diagnostic = self.identify_gc(gc_configuration_from_profile(self._profile, device_id))
+                result = ReadinessCheckResult(
+                    True, f"{role.friendly_name} answered a read-only Modbus read.", diagnostic.summary(),
                 )
             elif role.driver == MANOMETER_DRIVER:
                 diagnostic = self.identify_manometer(

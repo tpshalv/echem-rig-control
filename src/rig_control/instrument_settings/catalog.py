@@ -9,6 +9,7 @@ from rig_control.devices.manager import DeviceManager
 from rig_control.models import EventSink
 from rig_control.rig_profile import RigProfile
 from rig_control.instrument_settings.re72 import Re72SettingsService
+from rig_control.instrument_settings.gc import GcSettingsService
 from rig_control.instrument_settings.calibration import (
     HumidityCalibrationSettingsService,
     PumpCalibrationSettingsService,
@@ -32,3 +33,5 @@ class InstrumentSettingsCatalog:
             manager, profile, require_write_access=require_write_access,
             event_sink=event_sink,
         )
+        # Settings for reading GC results; nothing is ever written to the GC.
+        self.gc = GcSettingsService(manager, profile, event_sink=event_sink)

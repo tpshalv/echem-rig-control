@@ -4,6 +4,9 @@ from pathlib import Path
 from rig_control.app_paths import settings_directory as app_settings_directory
 from rig_control.data.recording_policy import load_policy, policy_path
 from rig_control.app_settings import AppSettings
+from rig_control.app_paths import resolve_output_directory
+from rig_control.devices.agilent_990_gc.driver import Agilent990Gc
+from rig_control.devices.agilent_990_gc.store import GcDataStore
 from rig_control.display_units import EXPORT_UNITS_KEY
 from rig_control.supply_limits import SupplyLimitGuard, instrument_maximums
 from rig_control.calibrated_channels import CalibratedChannels
@@ -68,6 +71,7 @@ class ApplicationSession:
                 ),
             )
         )
+        self._attach_gc_stores()
         self.cell_area = CellArea(is_locked=lambda: self.experiment_recorder.is_recording)
         self.calibrated_channels = CalibratedChannels(
             is_recording=lambda: self.experiment_recorder.is_recording,
@@ -124,6 +128,19 @@ class ApplicationSession:
         self.runtime_diagnostics.start()
         self._closed = False
 
+    def gas_chromatographs(self) -> tuple[Agilent990Gc, ...]:
+        return _gas_chromatographs(self.device_manager)
+
+    def _attach_gc_stores(self) -> None:
+        """GC runs go to a continuous archive, and into the run folder while recording."""
+        def recording_directory():
+            recorder = self.experiment_recorder
+            return recorder.experiment_directory if recorder.is_recording else None
+        for gc in self.gas_chromatographs():
+            archive = (gc.configuration.archive_directory
+                       or resolve_output_directory(self.settings.default_output_directory) / "GC")
+            gc.attach_store(GcDataStore(gc.device_id, Path(archive), recording_directory))
+
     def _process_flow_batch(self, batch):
         self.leak_check.observe(batch)
         return self.excess_flow.process(batch)
@@ -133,6 +150,7 @@ class ApplicationSession:
                 **self.calibrated_channels.snapshot(self.device_manager),
                 **self.excess_flow.snapshot(),
                 **self.cell_area.snapshot(),
+                **_gc_context(self.device_manager),
                 # Fixed at the start, so a run's CSV and Excel never mix units.
                 EXPORT_UNITS_KEY: json.dumps(self.settings.display_units.as_dict(), ensure_ascii=False)}
 
@@ -211,3 +229,16 @@ class ApplicationSession:
         self.technical_log.close()
         self._closed = True
         return tuple(failures)
+
+
+def _gas_chromatographs(manager: DeviceManager) -> tuple[Agilent990Gc, ...]:
+    return tuple(device for device_id in manager.device_ids
+                 if isinstance(device := manager.get(device_id), Agilent990Gc))
+
+
+def _gc_context(manager: DeviceManager) -> dict[str, str]:
+    """Map and settings each GC uses, frozen into the run's metadata."""
+    gcs = _gas_chromatographs(manager)
+    if not gcs:
+        return {}
+    return {"gas_chromatographs_json": json.dumps({gc.device_id: gc.recording_summary() for gc in gcs})}

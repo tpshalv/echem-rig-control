@@ -22,7 +22,7 @@ APP_NAME = "echem-rig-control"
 TOOL_ENTRY_POINT = ROOT / "scripts" / "alicat_dump.py"
 TOOL_NAME = "alicat-dump"
 # Modules PyInstaller cannot discover because they are imported dynamically.
-HIDDEN_IMPORT_PACKAGES = ["pyvisa_py", "pyvisa", "serial"]
+HIDDEN_IMPORT_PACKAGES = ["pyvisa_py", "pyvisa", "serial", "pymodbus"]
 RECENT_COMMIT_COUNT = 20
 # Files the app reads relative to its working directory; copied next to the .exe.
 SIDECAR_FILES = [

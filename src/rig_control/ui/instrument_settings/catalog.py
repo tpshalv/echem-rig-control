@@ -15,6 +15,7 @@ from rig_control.ui.instrument_settings.calibration_panel import (
     CalibrationPanel,
 )
 from rig_control.ui.instrument_settings.base import InstrumentSettingsPanel
+from rig_control.ui.instrument_settings.gc_panel import GcSettingsPanel
 
 
 def create_instrument_panels(
@@ -29,6 +30,9 @@ def create_instrument_panels(
         "Pump calibration": CalibrationPanel(
             parent, lambda: catalog_provider().pump_calibration, scroll_from_event,
             PUMP_PANEL_TEXT,
+        ),
+        "Gas chromatograph": GcSettingsPanel(
+            parent, lambda: catalog_provider().gc, scroll_from_event,
         ),
         "Humidity calibration": CalibrationPanel(
             parent, lambda: catalog_provider().humidity_calibration, scroll_from_event,

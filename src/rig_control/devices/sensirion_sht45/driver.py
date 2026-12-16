@@ -1,8 +1,10 @@
 """One SHT45 located by its sensor serial number across USB bridges."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from math import log
-from threading import RLock
+from threading import Event as StopEvent, RLock, Thread
+from time import monotonic
 
 from rig_control.devices.base import Device
 from rig_control.devices.measurement_source import DeviceMeasurement, MeasurementSource
@@ -10,7 +12,7 @@ from rig_control.devices.sensirion_sht45.configuration import Sht45Configuration
 from rig_control.devices.sensirion_sht45.protocol import (
     Mcp2221I2c, Sht45Protocol, REPORT_SIZE, USB_PRODUCT_ID, USB_VENDOR_ID,
 )
-from rig_control.models import DeviceStatus, Measurement, Quality
+from rig_control.models import DeviceStatus, Event, EventSeverity, EventSink, Measurement, Quality
 from rig_control.transports.hid_report import HidapiReportTransport, HidReportTransport, list_hid_paths
 
 
@@ -38,7 +40,8 @@ def discover_sht45(*, timeout_seconds: float = 1.0,
 class SensirionSht45(Device, MeasurementSource):
     passive_reconnect = True
 
-    def __init__(self, configuration: Sht45Configuration, *, paths=None, transport_factory=None):
+    def __init__(self, configuration: Sht45Configuration, *, paths=None, transport_factory=None,
+                 event_sink: EventSink | None = None):
         self.configuration = configuration
         self._paths = paths
         self._transport_factory = transport_factory
@@ -46,6 +49,10 @@ class SensirionSht45(Device, MeasurementSource):
         self._protocol: Sht45Protocol | None = None
         self._status = DeviceStatus.DISCONNECTED
         self._lock = RLock()
+        self._event_sink = event_sink
+        self._heating: StopEvent | None = None
+        self._cool_until = 0.0
+        self.heater_error = ""
 
     @property
     def device_id(self) -> str:
@@ -92,8 +99,83 @@ class SensirionSht45(Device, MeasurementSource):
                 self._status = DeviceStatus.DISCONNECTED
                 raise
 
+    @property
+    def heater_phase(self) -> str:
+        # UI refresh must never wait on USB I/O.
+        if self._heating is not None:
+            return "heating"
+        return "cooling" if monotonic() < self._cool_until else "idle"
+
+    def start_heater(self, *, extended: bool) -> None:
+        """Start only on an explicit manual request. Never resume after a fault."""
+        with self._lock:
+            if self._status is not DeviceStatus.READY or self._protocol is None:
+                raise RuntimeError("Connect the SHT45 before heating")
+            if self.heater_phase != "idle":
+                raise RuntimeError("The sensor is already heating or cooling")
+            stop = StopEvent()
+            self._heating = stop
+            self.heater_error = ""
+            try:
+                self._pulse(extended)
+                if extended:
+                    Thread(target=self._continue_heating, args=(stop,),
+                           name=f"sht45-{self.device_id}", daemon=True).start()
+                else:
+                    self._heating = None
+            except Exception:
+                self._heating = None
+                raise
+
+    def _pulse(self, extended: bool) -> None:
+        assert self._protocol is not None
+        temperature, _ = self._protocol.measure()
+        if not -40 <= temperature < 65:
+            raise ValueError(f"Cannot heat at {temperature:.1f} degC. Sensor must be below 65 degC.")
+        try:
+            self._protocol.heat_pulse()
+        finally:
+            # Even a lost acknowledgement may mean the pulse was delivered.
+            self._cool_until = monotonic() + (120 if extended else 60)
+
+    def _continue_heating(self, stop: StopEvent) -> None:
+        # 60 short pulses with two seconds off after each (<6% duty cycle).
+        # Waiting outside the lock leaves the probe available for polling.
+        for _ in range(59):
+            if stop.wait(2.0):
+                return
+            with self._lock:
+                if self._heating is not stop:
+                    return
+                try:
+                    self._pulse(True)
+                except Exception as error:
+                    self.heater_error = f"Recovery interrupted. {error}"
+                    self._heating = None
+                    break
+        else:
+            with self._lock:
+                if self._heating is not stop:
+                    return
+                self._heating = None
+        if self._event_sink:
+            message = self.heater_error or "SHT45 recovery pulses complete. Cooling for 120 seconds."
+            severity = EventSeverity.ERROR if self.heater_error else EventSeverity.INFO
+            try:
+                self._event_sink(Event(self.device_id, message, severity), None)
+            except Exception as error:
+                self.heater_error = f"{message} Could not log heater event: {error}"
+
+    def enter_safe_state(self) -> None:
+        """Cancel remaining pulses. The chip ends an in-flight pulse itself."""
+        with self._lock:
+            if self._heating is not None:
+                self._heating.set()
+                self._heating = None
+
     def disconnect(self) -> None:
         with self._lock:
+            self.enter_safe_state()
             try:
                 if self._transport is not None:
                     self._transport.close()
@@ -108,6 +190,7 @@ class SensirionSht45(Device, MeasurementSource):
             try:
                 temperature, humidity = self._protocol.measure()
             except Exception:
+                self.enter_safe_state()
                 self._status = DeviceStatus.FAULTED
                 raise
             stamp = datetime.now(UTC)
@@ -128,4 +211,8 @@ class SensirionSht45(Device, MeasurementSource):
                     dew_point, "degC", stamp,
                     Quality.GOOD if 0 < humidity <= 100 and -40 <= temperature <= 80 else Quality.UNCERTAIN,
                 )))
+            if self.heater_phase != "idle":
+                # Keep the raw values for inspection. Corrected RH inherits quality.
+                return tuple(DeviceMeasurement(r.channel, replace(r.measurement, quality=Quality.BAD))
+                             for r in readings)
             return tuple(readings)

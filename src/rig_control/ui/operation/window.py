@@ -41,6 +41,7 @@ from rig_control.ui.operation.model import (
 )
 from rig_control.ui.operation.graph_data_dialog import GraphDataDialog
 from rig_control.ui.operation.leak_calibration_dialog import ask_leak_calibration
+from rig_control.ui.operation.sensor_heater import choose_heating
 from rig_control.ui.operation.run_details import conditions_extra, edit_run_details
 from rig_control.ui.operation.recorded_channels_dialog import RecordedChannelsDialog
 from rig_control.ui.operation.trend_window import TIME_RANGES, TrendWindow
@@ -1145,6 +1146,24 @@ class OperationWindow:
             annotations=self._annotation_hub,
         )
 
+    def _request_action(self, row: OperationChannelRow) -> None:
+        value: bool | str = True
+        if row.channel == "sht45_heater":
+            choice = choose_heating(self._root, row.device_name)
+            if choice is None:
+                return
+            value = choice
+        elif row.channel == "resume_pressure_control" and not messagebox.askyesno(
+            "Resume BPR regulation",
+            "Release the outlet valve hold and resume regulation at the existing "
+            "pressure setpoint?\n\nThis may discharge gas toward the GC.", parent=self._root,
+        ):
+            return
+        self._run_operation_action(
+            f"Updating {row.channel_name}",
+            lambda: self._view_model.apply_channel_value(row.device_id, row.channel, value),
+        )
+
     def _begin_cell_edit(self, event: tk.Event, system: str | None) -> None:
         tree = self._channel_trees[system]
         item_id = tree.identify_row(event.y)
@@ -1153,15 +1172,7 @@ class OperationWindow:
         if row is None or not row.writable:
             return
         if row.editor == "action":
-            if row.channel == "resume_pressure_control" and not messagebox.askyesno(
-                "Resume BPR regulation", "Release the outlet valve hold and resume regulation at the existing pressure setpoint?\n\nThis may discharge gas toward the GC.", parent=self._root):
-                return
-            self._run_operation_action(
-                f"Updating {row.channel_name}",
-                lambda: self._view_model.apply_channel_value(
-                    row.device_id, row.channel, True
-                ),
-            )
+            self._request_action(row)
             return
         if tree.identify_column(event.x) != "#4":
             self._cancel_cell_edit()

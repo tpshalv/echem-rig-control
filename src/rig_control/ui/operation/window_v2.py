@@ -392,17 +392,7 @@ class OperationWindowV2(OperationWindow):
             return
         self._cancel_cell_edit()
         if row.editor == "action":
-            if row.channel == "resume_pressure_control" and not messagebox.askyesno(
-                "Resume BPR regulation",
-                "Release the outlet valve hold and resume regulation at the existing "
-                "pressure setpoint?\n\nThis may discharge gas toward the GC.",
-                parent=self._root,
-            ):
-                return
-            self._run_operation_action(
-                f"Updating {row.channel_name}",
-                lambda: self._view_model.apply_channel_value(row.device_id, row.channel, True),
-            )
+            self._request_action(row)
             return
         if row.editor in {"boolean", "running"}:
             # One click flips it; turning something on is still confirmed.

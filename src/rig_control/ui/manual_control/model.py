@@ -3,6 +3,7 @@ from traceback import format_exc
 from rig_control.control.commands import (
     CommandSource,
     ControlCommand,
+    HeatSht45,
     EnterDeviceSafeState,
     SetMfcFlow,
     SetPressureSetpoint,
@@ -636,6 +637,9 @@ class ManualControlViewModel:
 
     def set_controller_output(self, device_id: str, output_name: str, enabled: bool) -> ManualActionResult:
         return self._execute(SetControllerOutput(device_id, output_name, enabled, CommandSource.MANUAL))
+
+    def heat_sht45(self, device_id: str, *, extended: bool) -> ManualActionResult:
+        return self._execute(HeatSht45(device_id, extended, CommandSource.MANUAL))
 
     def rearm_controller(self, device_id: str) -> ManualActionResult:
         return self._execute(RearmController(device_id, CommandSource.MANUAL))

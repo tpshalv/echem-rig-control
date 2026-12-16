@@ -50,6 +50,7 @@ from rig_control.instrument_settings.calibration import (
 from rig_control.models import Event, Measurement, Quality
 from rig_control.polling import PollingService
 from rig_control.power_supply_telemetry import state_label
+from rig_control.control.commands import EnterDeviceSafeState
 from rig_control.control.service import RigControlService
 from rig_control.devices.mass_flow_controller import MassFlowController
 from rig_control.devices.power_supply import PowerSupply, PowerSupplyOperatingMode
@@ -464,6 +465,7 @@ class OperationViewModel:
         self._validate_history_limit(history_limit)
         self._validate_event_limit(event_limit)
         self._device_manager = device_manager
+        self._control_service = control_service
         self._display_units = display_units or DisplayUnits()
         self._polling_service = polling_service
         self._experiment_recorder = experiment_recorder
@@ -661,6 +663,19 @@ class OperationViewModel:
                         device_id, device_name, channel, channel_name,
                         None,
                         unit, "", None, device_system,
+                    )
+            if isinstance(device, SensirionSht45):
+                phase = device.heater_phase
+                ready = device.status is DeviceStatus.READY and phase == "idle"
+                label = {"heating": "Heating...", "cooling": "Cooling...", "idle": "Heat sensor"}[phase]
+                rows[(device_id, "sht45_heater")] = OperationChannelRow(
+                    device_id, device_name, "sht45_heater", "Sensor heater",
+                    label, "", "good" if ready else "uncertain", None, device_system, ready, "action",
+                )
+                if device.heater_error:
+                    rows[(device_id, "sht45_error")] = OperationChannelRow(
+                        device_id, device_name, "sht45_error", "Heater status",
+                        device.heater_error, "", "bad", None, device_system,
                     )
             if hasattr(device, "verification_message"):
                 rows[(device_id, "control_verification")] = OperationChannelRow(
@@ -886,7 +901,11 @@ class OperationViewModel:
 
         if channel == "flow_setpoint":
             return self._set_pump_flow(device_id, float(value))
-        if channel == "pressure_setpoint_absolute":
+        if channel == "sht45_heater":
+            if value not in ("short", "extended"):
+                return OperationActionResult(False, "Choose a heater pulse or extended recovery.")
+            result = self.manual_control.heat_sht45(device_id, extended=value == "extended")
+        elif channel == "pressure_setpoint_absolute":
             # The unit shown on the row is the unit the value is sent in, so a
             # number can never be separated from what it means.
             result = self.manual_control.set_pressure_setpoint(
@@ -1827,6 +1846,13 @@ class OperationViewModel:
             self.recipe_runner.stop()
             if self.recipe_runner.join(10.0) is None:
                 failures.append("Recipe did not stop within 10 seconds.")
+        for device_id in self._device_manager.device_ids:
+            device = self._device_manager.get(device_id)
+            if isinstance(device, SensirionSht45) and device.heater_phase == "heating":
+                try:
+                    self._control_service.execute(EnterDeviceSafeState(device_id))
+                except Exception as error:
+                    failures.append(f"Could not stop heating {device_id}: {error}")
         if self.is_recording:
             try:
                 self._experiment_recorder.stop()

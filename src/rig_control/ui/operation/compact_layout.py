@@ -39,7 +39,7 @@ LINE_ORDER = (
     "pressure_ceiling", "resume_pressure_control",
     # Humidity and thermal
     "humidity_co2_corrected", "humidity",
-    "temperature", "probe_temperature", "process_value", "active_setpoint",
+    "temperature", "probe_temperature", "sht45_heater", "process_value", "active_setpoint",
     "heating_enabled", "stir_speed", "stirring_enabled",
     # Pumps
     "speed_setpoint", "flow_setpoint", "direction", "running",
@@ -300,7 +300,7 @@ def details(row: OperationChannelRow) -> str:
         lines.append(f"Quality: {row.quality}")
     if isinstance(row.timestamp, datetime):
         lines.append(f"Updated {row.timestamp.astimezone():%H:%M:%S}")
-    elif not row.writable:
+    elif not row.writable and row.editor != "action":
         lines.append("No reading yet")
     if row.writable and row.editor != "action":
         lines.append("Click to change")

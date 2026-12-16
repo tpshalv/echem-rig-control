@@ -102,6 +102,13 @@ class Sht45Protocol:
         first, second = self._words(self.bus.read(6))
         return f"{first:04X}{second:04X}"
 
+    def heat_pulse(self) -> None:
+        """200 mW nominal for 100 ms. The heated sample is never process data."""
+        self.bus.write(b"\x32")
+        # Allow 110 ms maximum heating time plus the high precision conversion.
+        sleep(0.130)
+        self._words(self.bus.read(6))
+
     def measure(self) -> tuple[float, float]:
         self.bus.write(b"\xFD")
         sleep(0.010)

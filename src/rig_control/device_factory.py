@@ -177,7 +177,8 @@ def _create_device(
     if role.backend is DeviceBackend.REAL:
         if role.driver == "sensirion_sht45" and role.capability is DeviceCapability.HUMIDITY_SENSOR:
             try:
-                return SensirionSht45(sht45_configuration_from_profile(profile, role.device_id))
+                return SensirionSht45(sht45_configuration_from_profile(profile, role.device_id),
+                                        event_sink=event_sink)
             except (KeyError, TypeError, ValueError) as error:
                 raise DeviceFactoryError(f"Invalid SHT45 configuration: {error}") from error
         if role.driver == "tasi_ta612c":

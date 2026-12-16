@@ -13,7 +13,7 @@ from time import monotonic, sleep
 
 from rig_control.cell_area import CellArea, CellAreaMissing
 from rig_control.control.commands import (
-    CommandSource, ControlCommand, EnterDeviceSafeState, SetControllerOutput, SetHotplateHeating, SetHotplateSpeed,
+    CommandSource, ControlCommand, EnterDeviceSafeState, HeatSht45, SetControllerOutput, SetHotplateHeating, SetHotplateSpeed,
     SetHotplateStirring, SetHotplateTemperature, SetMfcFlow, SetPowerSupplyCurrentLimit,
     SetPowerSupplyOutput, SetPowerSupplyVoltage, SetPressureSetpoint, SetPumpDirection,
     SetPumpRunning, SetPumpSpeed, SetTemperatureSetpoint,
@@ -309,6 +309,19 @@ class RecipeRunner:
         items or during a wait, so it never lands between a step's writes.
         Raises ``RevisionRefused`` if it would make what is left unsafe.
         """
+        if isinstance(command, HeatSht45):
+            # This is a one-off manual action. Never pin, store or replay it.
+            def heat_once() -> str:
+                return self._control.execute(replace(command, source=CommandSource.RECIPE_OVERRIDE)).message
+
+            future = self._submit(heat_once)
+            try:
+                return future.result(timeout)
+            except FutureTimeout:
+                # Do not leave a heater request queued for a later step.
+                if future.cancel():
+                    raise RevisionRefused(("The heater request timed out and was cancelled.",)) from None
+                raise RevisionRefused(("Heater request in progress. Check the sensor before retrying.",)) from None
         target = override_target(command)
         if target is None:
             raise RevisionRefused((f"{type(command).__name__} can't be sent while a recipe runs",))

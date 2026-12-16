@@ -3,6 +3,7 @@ from rig_control.control.commands.common import (
     CommandSource,
     EnterDeviceSafeState,
 )
+from rig_control.control.commands.humidity import HeatSht45
 from rig_control.control.commands.mfc import SetMfcFlow
 from rig_control.control.commands.power_supply import (
     SetPowerSupplyCurrentLimit,
@@ -30,6 +31,7 @@ from rig_control.control.commands.hotplate import (
 ControlCommand = (
     SetPressureSetpoint
     | ResumePressureControl
+    | HeatSht45
     | SetMfcFlow
     | SetPowerSupplyVoltage
     | SetPowerSupplyCurrentLimit
@@ -52,6 +54,7 @@ __all__ = [
     "CommandSource",
     "ControlCommand",
     "EnterDeviceSafeState",
+    "HeatSht45",
     "SetMfcFlow",
     "SetPressureSetpoint",
     "ResumePressureControl",

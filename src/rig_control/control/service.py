@@ -20,6 +20,7 @@ def serialized(method):
 from rig_control.control.commands import (
     CommandSource,
     ControlCommand,
+    HeatSht45,
     EnterDeviceSafeState,
     SetMfcFlow,
     SetPressureSetpoint,
@@ -47,6 +48,7 @@ from rig_control.devices.mass_flow_controller import (
 )
 from rig_control.devices.power_supply import PowerSupply
 from rig_control.devices.pump import Pump
+from rig_control.devices.sensirion_sht45.driver import SensirionSht45
 from rig_control.devices.safe_state import SafeStateCapable
 from rig_control.models import Event, EventSeverity, EventSink
 
@@ -328,6 +330,10 @@ class RigControlService:
             return
 
         source = command.source
+        if isinstance(command, HeatSht45) and source not in (
+            CommandSource.MANUAL, CommandSource.RECIPE_OVERRIDE,
+        ):
+            raise ControlAccessError("SHT45 heating requires a manual request")
 
         if source is CommandSource.SAFETY_SYSTEM:
             return
@@ -364,6 +370,14 @@ class RigControlService:
 
     def _dispatch(self, command: ControlCommand) -> str:
         device = self._device_manager.get(command.device_id)
+
+        if isinstance(command, HeatSht45):
+            if not isinstance(device, SensirionSht45):
+                raise TypeError("Only SHT45 sensors support this heater command")
+            device.start_heater(extended=command.extended)
+            action = ("Extended recovery started" if command.extended
+                      else "Short pulse complete, cooling for 60 seconds")
+            return f"{device.device_id} (SHT45 {device.configuration.serial_number}): {action}."
 
         if isinstance(command, ResumePressureControl):
             if not isinstance(device, PressureController):
@@ -551,6 +565,7 @@ class RigControlService:
     @staticmethod
     def _validate_command_type(command: object) -> None:
         supported_types = (
+            HeatSht45,
             SetMfcFlow,
             SetPressureSetpoint,
             ResumePressureControl,

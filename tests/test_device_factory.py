@@ -83,6 +83,7 @@ def test_simulation_profile_constructs_all_enabled_devices() -> None:
         "cell_temperature",
         "inlet_humidity",
         "cell_differential_pressure",
+        "gas_chromatograph",
     )
 
 

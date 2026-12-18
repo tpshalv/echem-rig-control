@@ -485,6 +485,13 @@ continuous archive (`<output>/GC/<device id>/`) and to `gc/` in the active
 recording. The shared journal gets the live channels, and one row of amounts
 per confirmed run.
 
+Each confirmed run also gets FE and a carbon balance (decisions/0032).
+`flow/gc_inputs.py` keeps two hours of flow and current readings from the
+polling batches. `devices/agilent_990_gc/analysis.py` turns those readings,
+taken at the run's sample time, into the results. They are written into the
+record, `gc-analysis.csv` and the run's `.gcsummary`, which the echem viewer
+opens.
+
 The connection (address, map file, poll interval) is in the rig profile.
 What the results mean is edited on Settings > Instruments > Gas
 chromatograph (`instrument_settings/gc.py`): peak labels, units, retention

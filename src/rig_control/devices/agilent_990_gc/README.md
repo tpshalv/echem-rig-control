@@ -47,7 +47,7 @@ capability = "gas_chromatograph"
 driver = "agilent_990_gc"
 connection_id = "gc_modbus_micro_gc"
 poll_interval_seconds = 2.0
-system = "Analysis"
+system = "GC"
 
 [devices.settings]
 wmod_path = 'C:\GC\GC_Modbus_v1.wmod'
@@ -119,6 +119,63 @@ Compare the printed values with PROstation's report for the same run.
   - Link lost or restored, map or settings changed.
   - No new run for 150 s in automation.
 
+## Faradaic efficiency and carbon balance
+
+Each confirmed run gets an `analysis` block (`analysis.py`, with the rig side
+in `rig_control/flow/gc_inputs.py`). Everything is set in Settings >
+Instruments > Gas chromatograph > *Faradaic efficiency and carbon balance*.
+
+- **Inputs at the sample time.** Every polling batch's MFC, outlet meter,
+  BPR flow and supply current are kept for two hours. They are averaged over
+  the preceding 10 seconds by default, ending at `sample_time_pc` (injection
+  time minus transit delay). If the window is empty, only a preceding reading
+  within 15 seconds is eligible.
+- **Flow.**
+  - The default, *Auto*, uses the outlet BPR, else an outlet flow meter.
+  - Or choose a specific meter, or *Inlet* (the sum of the MFCs).
+  - A fallback (default *Inlet*) is used when the chosen flow has no
+    reading. The record says which flow was used and why.
+  - Flows are standard flows (SCCM, 25 °C, 1 atm) as the meters report them.
+    There is no gas-composition correction of the meters.
+- **Amounts.** The GC's amounts, in each peak's unit from the settings:
+  `%`, `mol%`, `ppm` or `fraction`. Match PROstation's method for each slot.
+  Invalid concentrations outside 0–100 mol% and missing or unknown units
+  leave the concentration and dependent calculations blank. H2O only
+  reports peak measurements. Raw GC records retain the reported amounts.
+  The operation panel, popout, wide CSV, GC worksheet and viewer summary
+  express calibrated concentrations in ppm. The CO/H2 split uses the two
+  mole fractions independently of flow and current. A zero H2 denominator
+  leaves the CO/H2 ratio blank.
+- **FE**, for the gases with a known electron count (H2 2, CO 2, CH4 8,
+  C2H4 12, ...):
+  - `rate = x · P·Q/(R·T)` and `FE = 100 · z·F·rate / I`. These are the same
+    expressions and constants as echem-GC-batch.
+  - Total FE sums the gases listed in the settings (default H2, CO). A gas
+    that was not detected counts as 0 and is named. The total is blank if
+    any of those gases cannot be calculated.
+  - Below 10 mA no FE is given.
+- **Carbon balance** against the CO2 inlet MFCs (default every MFC), not
+  normalised:
+  - each gas out as a % of the CO2 in: CO2, CO, CH4 and the others, plus H2,
+    which is shown but carries no carbon;
+  - carbon accounted is the sum of carbon atoms × that % over carbon gases.
+  - outlet flow / total inlet flow, as a %.
+- **Single-pass conversion (SPC)**, calculated automatically:
+  - The carbon in the reduction products (CO, CH4, C2H4 and so on, not CO2)
+    as a % of the CO2 fed, per product and in total. It needs no CO2 peak.
+  - Also **CO2 depletion**: 100 − CO2 out as a % of CO2 in. This counts CO2
+    lost to carbonate or crossover too. The gap between depletion and SPC
+    estimates that loss.
+- A non-detected peak has a false detection flag, zero area and height on
+  the live panel, zero calibrated concentration and zero product FE. Its RT
+  is blank. Missing inputs for detected peaks give unavailable values.
+- Inputs that are missing or unusable leave the raw record unaffected.
+- The shared journal gets `<label>_fe`, `total_fe`,
+  `<label>_percent_of_co2_in`, `<label>_spc`, `spc`, `co2_depletion`,
+  `carbon_accounted` and `outlet_to_inlet_flow` at
+  confirmation. The GC window shows the latest
+  values.
+
 ## Files
 
 Both destinations get the same lines. JSONL files are append-only; the
@@ -127,15 +184,40 @@ newest line per `record_id` is the record's state.
 
 | Where | Runs | Health, events |
 | --- | --- | --- |
-| Continuous archive, `<output folder>/GC/<device id>/` | `gc-runs_YYYY-MM.jsonl` and `.csv` | `gc-health_YYYY-MM.jsonl`, `gc-events_YYYY-MM.jsonl` |
-| While recording, `<run folder>/gc/` | `gc-runs.jsonl` and `.csv` | `gc-health.jsonl`, `gc-events.jsonl` |
+| Continuous archive, `<output folder>/GC/<device id>/` | `gc-runs_YYYY-MM.jsonl` and `.csv`, `gc-analysis_YYYY-MM.csv` | `gc-health_YYYY-MM.jsonl`, `gc-events_YYYY-MM.jsonl` |
+| While recording, `<run folder>/gc/` | `gc-runs.jsonl` and `.csv`, `gc-analysis.csv`, `<run name>.gcsummary` | `gc-health.jsonl`, `gc-events.jsonl` |
+
+- `gc-runs.csv` holds the GC's own values. `gc-analysis.csv` holds the
+  calculated ones, one row per final record: the flow and current used, FE,
+  rates, % of CO2 in and carbon balance. A change of columns (new labels)
+  starts a new file.
+- `<run name>.gcsummary` is for the echem viewer:
+  - Manual and recipe recordings write this once on stop. The GC popout
+    can also generate it on demand during a recording. Stopping cuts off
+    ordinary readings immediately and waits for an outstanding GC injection
+    to reach the journal. The wait allows the remaining method time plus
+    confirmation polls, capped at five minutes. It uses schema
+    `echem-gc-batch.summary` v1, the batch processor's layout, and every
+    field of that layout is filled.
+  - It also holds everything else the rig knows about a run: timestamps,
+    the flow and current used, SPC, CO2 depletion, the carbon balance, the
+    GC's state, versions and raw registers. Group mean and SD of those are in
+    `balance_summaries`, the map and settings in `gc_metadata`, and the
+    formulas in `definitions`. `summary.py`'s docstring lists every field.
+  - It lists confirmed runs only, grouped by stretches of the same current
+    and CO2 inlet flow, with mean and SD per group.
+  - Area and height are in the GC's units.
+  - `acquired` is the injection time on the PC clock.
+  - For any records file, such as a monthly archive:
+    `python -m rig_control.devices.agilent_990_gc.summary gc-runs_2026-12.jsonl`.
 
 - `gc-metadata/<map hash>_<settings version>.json` holds the map rows,
   settings, units, code names and decoding rules each record used.
 - The shared measurement journal also gets the live channels every poll.
-  Each run's `<label>_amount` and `<label>_detected` channels are written
-  once, at confirmation, timestamped then. Use the GC run files for
-  injection-time alignment.
+  Each confirmed injection contributes a single set of analytical readings
+  at the PC injection timestamp. Late readings update the recent CSV tail
+  from a saved row boundary. A changed column set or a correction older than
+  the retained boundaries triggers a full rebuild from the export cache.
 
 ## Resilience
 
@@ -158,8 +240,11 @@ simulator without a network.
 
 - Linking records to PROstation `.D` folders by run number and injection
   time.
-- Derived quantities (Faradaic efficiency, carbon balance) built on the
-  confirmed records.
+- Gas-composition correction of the flow meters, and of the CO2 lost to
+  carbonate, in FE and carbon balance.
+- The viewer reads only `galaxie-batch.summary` so far. It needs to accept
+  `echem-gc-batch.summary`, and to read the rig's extra fields (SPC, carbon
+  balance), before it can plot them.
 - On the real GC, the acceptance checks are still open: compare a run with
   PROstation's report, confirm a record within ~10 s of a run ending, see the
   H2 RT warning fire, and unplug and replug the cable.

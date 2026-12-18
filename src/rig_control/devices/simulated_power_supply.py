@@ -18,6 +18,7 @@ class SimulatedPowerSupply(PowerSupply):
         self._output_enabled = False
         self._measured_voltage = 0.0
         self._measured_current = 0.0
+        self._measurement_override = False
 
     @property
     def device_id(self) -> str:
@@ -54,11 +55,15 @@ class SimulatedPowerSupply(PowerSupply):
         self._require_ready()
         self._validate_operating_point(voltage, self._current_limit)
         self._voltage_setpoint = voltage
+        if self._output_enabled and not self._measurement_override:
+            self._measured_voltage = voltage
 
     def set_current_limit(self, current: float) -> None:
         self._require_ready()
         self._validate_operating_point(self._voltage_setpoint, current)
         self._current_limit = current
+        if self._output_enabled and not self._measurement_override:
+            self._measured_current = current
 
     def set_output_enabled(self, enabled: bool) -> None:
         self._require_ready()
@@ -71,6 +76,12 @@ class SimulatedPowerSupply(PowerSupply):
         if not enabled:
             self._measured_voltage = 0.0
             self._measured_current = 0.0
+            self._measurement_override = False
+        elif not self._measurement_override:
+            # A deliberately simple software load model for the simulation:
+            # measured output follows the requested operating point.
+            self._measured_voltage = self._voltage_setpoint
+            self._measured_current = self._current_limit
 
     def measure_voltage(self) -> Measurement:
         self._require_ready()
@@ -91,6 +102,7 @@ class SimulatedPowerSupply(PowerSupply):
         self._require_ready()
         self._measured_voltage = voltage
         self._measured_current = current
+        self._measurement_override = True
 
     def enter_safe_state(self) -> None:
         """Disable output and clear setpoints."""
@@ -100,6 +112,7 @@ class SimulatedPowerSupply(PowerSupply):
         self._current_limit = 0.0
         self._measured_voltage = 0.0
         self._measured_current = 0.0
+        self._measurement_override = False
 
     def _require_ready(self) -> None:
         if self.status is not DeviceStatus.READY:

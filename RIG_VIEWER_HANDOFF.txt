@@ -1,0 +1,616 @@
+Echem Rig Control → data viewer | Import and metadata guide
+15 December 2026 • current working tree • UTF-8
+
+This describes the desktop rig application's current output. The examples in
+the accompanying ZIP are synthetic. “Viewer guidance” describes suggested
+import behaviour, not additional fields that the rig already writes.
+
+1. A BUILD CAN HAVE MANY RUNS
+
+The build describes a physical electrolyser. A run is a particular recording,
+manual or recipe, made with that build. A run can also have no build. In the
+UI, “Run ID” and the older “Experiment ID” mean exactly the same thing.
+
+Typical output tree
+
+  <chosen output root>/
+    TPS-E261215A/
+      electrolyser.json                       current editable build
+      TPS_2026-12-15_09h30_Flow-study/
+        metadata.json                         fixed run-start record
+        configuration.json                    optional decoded configuration
+        recording-state.json                  writer status
+        measurements.journal.jsonl[.gz]       one logical measurement stream
+        events.journal.jsonl                  events including recipe execution
+        annotations.journal.jsonl             timed notes and QC flags
+        run-review.journal.jsonl              optional reviews, including later edits
+        TPS_2026-12-15_09h30_Flow-study.csv   derived, can be refreshed live
+        TPS_2026-12-15_09h30_Flow-study.xlsx  derived snapshot or final export
+      <another Run ID>/...
+    No-electrolyser/
+      <Run ID>/...
+
+Find runs by metadata.json. Support selecting a run directly, a build folder,
+or a root. Some older runs sit directly under the root. A build can exist
+before it has any runs. A copied run folder can be self-contained without
+its parent. Ignore export-cache.sqlite3, sidecars and temporary files. Avoid
+importing the workbook, CSV and journals as independent runs.
+
+The three most important read rules
+
+  • For a historical run use the build snapshot in that run's metadata.
+    Use the sibling/parent electrolyser.json only for the current build view.
+    The two can legitimately differ. Label any fallback to the current build
+    as unverified for the historical run. Never silently rewrite history.
+  • extra is an object of scalar values. Several of those values are JSON
+    encoded INSIDE STRINGS. Decode each known block separately. Two important
+    strings without a _json suffix are recording_channels and export_units.
+  • A review or annotation can change without metadata.json changing. Watch
+    the journals independently, even when the recording has finished.
+
+2. IDENTIFIERS AND TIME
+
+Run ID = metadata.experiment_id. No second run_id is created. Normal names
+use INITIALS_YYYY-MM-DD_HHhMM[_short-description] in the recording computer's
+local time. Each run of non-ASCII-alphanumeric characters becomes a hyphen,
+with leading/trailing hyphens removed. The cleaned description is limited to
+40 characters, trimming a trailing hyphen. The full trimmed description is
+in extra.description. The start dialog previews the name and time live.
+The final timestamp is chosen after the start prompts, before checking the
+destination for an existing recording. A minute boundary can change the ID.
+Use started_at for chronology and elapsed time. Parse ISO 8601 offsets and
+normalise to UTC for joins. The local filename has neither seconds nor an
+offset. Avoid reparsing IDs for authoritative dates or descriptions.
+
+Names are checked within the destination folder. The same ID can occur under
+different builds, rigs or imports. A confirmed replacement can reuse a path.
+Viewer guidance — use a viewer-owned key and retain source, path, rig, build,
+Run ID and exact started_at. Detect replacements on rescan. Do not merge on
+Run ID alone, or duplicate a run just because its journal was compressed.
+
+Build ID = current build name / folder, referenced by run.electrolyser_id.
+Suggested names use upper-case builder initials + '-E' + YYMMDD + A, B, ...
+Z, AA, etc. The next letter follows the highest matching folder suffix for
+that builder and date, including retired folders. The suggestion is editable.
+Older names like TPS-E057-2026-11 and arbitrary hand-named builds are valid.
+The application uses the folder name when loading a renamed build. Preserve
+the original snapshot and report conflicting IDs instead of silently relinking.
+Builder and run operator can be different people.
+
+3. ELECTROLYSER.JSON AND THE RUN'S EMBEDDED BUILD
+
+The root of electrolyser.json is a JSON object. The same object shape is
+serialised into metadata.extra.electrolyser_json on starting a run when the
+selected build can be read. This is the full build as loaded at that point,
+including history, not a file path or a reference to the latest version.
+
+  format        integer, currently 1, independent of run schema_version
+  name          string, electrolyser ID
+  builder       string, builder initials, possibly empty
+  built_on      YYYY-MM-DD string or empty string, a calendar date
+  copied_from   source build ID or empty string
+  retired       boolean, hidden from normal selection when true
+  details       flat object mapping field keys to trimmed strings
+  history       ordered array of edit records, initially []
+
+Only the name is required in the form. Blank detail entries are omitted.
+Unknown detail keys and unknown top-level build fields are supported.
+An edit replaces the build JSON atomically. Each history record has at
+(UTC ISO timestamp) and by (operator), optionally change (free text) and
+fields (a single comma-separated string of changed keys, not an array).
+The log tracks detail keys, built_on and retired, and can contain a comment
+alone. It has no old/new values and is not a complete version history.
+In particular, builder alone is not counted in the change detector.
+Never try to reconstruct the original build by reversing history.
+
+Complete standard keys in details, grouped as displayed
+
+  General
+    design, active_area_cm2, project, aim, notes
+  Cathode
+    cathode_id, cathode_catalyst, cathode_ionomer, cathode_carbon,
+    cathode_loading, cathode_gdl, cathode_ink_catalyst, cathode_ink_ionomer,
+    cathode_ink_carbon, cathode_ink_ipa, cathode_ink_water
+  Anode
+    anode_id, anode_catalyst, anode_ionomer, anode_carbon, anode_loading,
+    anode_ptl, anode_ink_catalyst, anode_ink_ionomer, anode_ink_carbon,
+    anode_ink_ipa, anode_ink_water
+  Membrane
+    membrane, membrane_type, membrane_supplier, membrane_batch,
+    membrane_pretreatment
+  Assembly
+    gaskets, cathode_gasket_thickness, anode_gasket_thickness, torque,
+    cathode_salt
+
+Cathode and Anode share the Electrodes tab but have distinct keys. Electrode
+IDs are free-text references to electrodes or batches. No external ink or
+spray database is joined automatically. The catalyst, ionomer and carbon
+fields describe materials. The ink fields describe amounts. Loading is total
+loading in mg/cm². Area is in cm² and torque in N·m. Gasket thickness, ink
+amounts and salt have no enforced unit. Preserve the entered strings and
+never assume a mass, volume or thickness unit for a bare number there.
+
+Each of general, cathode, anode, membrane and assembly also has
+<section>_qc and <section>_qc_details, for example cathode_qc_details.
+The flag is a string. Missing means “Not Specified”. The literal string
+“None” explicitly records no issue. Minor, Severe and Failure can each have
+an optional multiline details string. The UI hides and omits the details for
+other choices. For legacy display map “Not specified” to “Not Specified”,
+Pass to None, Concern to Minor and Fail to Failure. Keep the source value.
+
+Custom build keys have the exact form custom.<Section>.<Field name> inside
+details, e.g. "custom.Cathode.Spray date": "2026-12-12". Section is General,
+Cathode, Anode, Membrane or Assembly. Split only twice. Unqualified old custom
+keys appear under General. Keep unknown keys literally. The UI starts a new
+build blank. Explicit copying carries standard and custom detail values,
+omits notes and keys ending in _qc or _qc_details, records copied_from and
+starts a fresh history and retirement state. Copying is not a live link.
+
+4. METADATA.JSON — ONE RECORD PER RUN
+
+Exact top-level schema, current version 1
+
+  schema_version   integer 1
+  experiment_id    non-empty text, displayed as Run ID
+  operator         non-empty text
+  started_at       ISO 8601 timestamp with offset, normally UTC
+  experiment_type  "manual" or "recipe" for the current UI, nullable in older data
+  sequence_file    optional text, normally null, not the recipe snapshot
+  notes            start notes string or null
+  electrolyser_id  build ID string or null
+  extra            object of string, number, boolean or null values
+
+No end time, final QC, second Run ID or separate project file is written
+here. A missing build ID normally corresponds to the No-electrolyser folder.
+An ID can be present without a readable build snapshot. Still import the run.
+The schema version has stayed at 1 while optional blocks have been added.
+Detect features by their presence and shape.
+
+Example of the on-disk encoding, excerpt only
+
+  {
+    "experiment_id": "TPS_2026-12-15_09h30_Flow-study",
+    "experiment_type": "manual",
+    "extra": {
+      "active_area_cm2": 5.0,
+      "description": "Flow study",
+      "run_general_json": "{\"project\":\"Catalyst screening\"}",
+      "run_conditions_json": "{\"experiment_type\":\"Stability test\",\"values\":{\"current_density\":\"100\"},\"varied\":[]}"
+    }
+  }
+
+Decode the outer document once, then parse only known structured values.
+The following Python pattern also accepts an already-decoded intermediate
+object. In production, collect a warning for a malformed or mistyped block.
+
+  import json
+  from pathlib import Path
+  m = json.loads((Path(run_dir) / "metadata.json").read_text(encoding="utf-8"))
+  extra = m.get("extra") if isinstance(m.get("extra"), dict) else {}
+  def block(key, expected=dict):
+      v = extra.get(key)
+      if isinstance(v, str):
+          try:
+              v = json.loads(v)
+          except ValueError:
+              return None
+      return v if isinstance(v, expected) else None
+  build = block("electrolyser_json")
+  general = block("run_general_json") or {}
+  prep = block("run_preconditions_json") or {}
+  settings = block("run_conditions_json") or {}
+  calibrations = block("calibrations_json", list)
+
+Keep the raw document alongside indexed values. Isolate a bad optional
+block so it does not hide other metadata or prevent reading measurements.
+
+5. WHAT THE START DIALOG SAVES
+
+Manual and recipe starts share the same form. The following paths start at
+metadata.extra. A key ending in _json below refers to its DECODED content.
+All editable values are trimmed text except the varied array and the custom
+maps. Multiline text can contain embedded newlines and Unicode. Missing,
+empty and null must be tolerated. Preserve explicit zero and the text “None”.
+
+General tab
+
+  description                    full short description, plain string in extra,
+                                 omitted when empty
+  run_general_json.rig           friendly profile name, e.g. Rig 2
+  run_general_json.project       project for this run
+  run_general_json.objective     free-text objective / long description
+  run_general_json.repeat_of     optional free-text reference to a prior Run ID
+  run_general_json.protocol_or_recipe
+                                 editable protocol or recipe description
+  run_general_json.custom        object of field name → text
+
+The General tab also shows the top-level Run ID, electrolyser ID, time and
+operator. Start notes go to top-level notes. The editable experiment type
+on this tab goes to run_conditions_json.experiment_type. The machine profile
+identifier is extra.rig_profile_id. Keep the friendly name and the ID.
+
+The build project prefills the run project when a build is selected. The
+operator can change it or load a template. Keep both values. For a single
+project search facet prefer run project, then legacy run experiment_series,
+then the snapshot build project if a fallback is wanted. Show its origin.
+The series field has been removed from new forms. Preserve it on old records
+even if they also have a project. Keep build aim and run objective separate.
+
+Preconditioning tab → run_preconditions_json
+
+  purge_gas        gas as entered
+  purge_flow       nominal purge rate in sccm
+  purge_duration   free text including its unit, e.g. "30 min"
+  break_in         multiline procedure
+  custom           object of field name → text
+
+An older run may have run_conditions_json.break_in. Use that if the new
+break_in is absent or empty. The preparation description does not supply
+measured transition timestamps.
+
+Settings tab → run_conditions_json
+
+  experiment_type  editable scientific classification. Suggested choices are
+                   Stability test, Parameter sweep, Fixed conditions and Other.
+                   This is distinct from top-level manual/recipe.
+  values           sparse object of standard setting key → text
+  varied           array of standard setting keys marked as swept
+  custom           object of field name → text
+
+Standard keys under values and their UI units
+
+  current_density       mA/cm²
+  wet_co2_flow          sccm, wet stream
+  dry_co2_flow          sccm, dry stream
+  co2_flow              sccm, older unsplit flow, retain separately
+  back_pressure         bar(a), absolute pressure
+  cell_temperature      °C or RT
+  inlet_humidity        %RH
+  anolyte               free-text composition
+  anolyte_temperature   °C or RT
+  anolyte_flow          mL/min
+
+These are the operator's description of the MAIN operating period. A run
+labelled "100" can include conditioning, ramps, disturbances and end tests.
+The rig does not derive these fields from the journal or apply them as
+hardware commands. A set temperature may have no measured counterpart. Use
+these fields for planned-condition searches. Label any statistics computed
+from the trace separately, with their time interval and source.
+
+Example of a decoded Settings block
+
+  {"experiment_type":"Parameter sweep",
+   "values":{"current_density":"100-300","wet_co2_flow":"80",
+             "dry_co2_flow":"0","cell_temperature":"RT","back_pressure":"1.5"},
+   "varied":["current_density","inlet_humidity"],
+   "custom":{"Sweep order":"Random"}}
+
+Here humidity is varied even though its value is blank. Index the union of
+values.keys() and varied. The array describes which variables changed, not
+their order, levels, dwell durations or combinations. The form shows the
+checkboxes for Parameter sweep. Do not infer a sweep from a range alone.
+Keep RT as a categorical value. Never make it 25 °C. Safely parse a separate
+numeric value for unambiguous entries only, preserving the original text and
+unit. Do not assign an old co2_flow to either stream, add it to split flows,
+or treat missing flow as zero. No automatic gas-stream ↔ device mapping is
+saved by the form.
+
+Custom fields and templates
+
+The three run tabs use separate nested custom objects. Names are literal,
+can contain spaces and punctuation, and can recur on different tabs. Build
+custom fields instead use the flat keys in section 3. Use (scope, section,
+original name) as a custom-field identity. Empty custom entries are omitted.
+Standard fields in General and Preconditioning may be empty strings, with
+empty custom objects. A whole block can also be missing. The current dialog
+can emit a preconditioning block even when every input looks blank.
+
+The picker offers up to 30 recent readable runs across builds under the
+output root, plus Browse for another metadata.json. It restores the short
+description, project, objective, protocol, preparation, settings, experiment
+type, varied keys and custom fields by tab. Start notes and Repeat of are
+cleared on explicit template load. Operator, rig, selected electrolyser and
+new time belong to the new run. There is no persisted template source ID.
+Repeat of is operator-entered, not inferred lineage. The dialog may also
+reuse in-memory values from its previous use in the same Operation session.
+Protocol or recipe can be prefilled, edited or copied. Use recipe_name and
+recipe_snapshot_json for the actual automated plan.
+
+6. ADDITIONAL START CONTEXT IN EXTRA
+
+These keys depend on recording path, software age and available hardware.
+The application session adds context just before opening the writer. Its
+snapshot takes precedence over any same-named value produced during planning.
+Simpler programmatic recordings may have only a subset.
+
+  rig_profile_id              plain profile ID string
+  active_area_cm2             positive JSON number when available
+  electrolyser_json           embedded build object described above
+  channel_labels_json         {device_id: {channel: display label}}
+  configuration_snapshot_json full configuration object, also written decoded
+                              as configuration.json when present
+  recording_channels          JSON string containing the recording policy
+  export_units                JSON string containing selected display units
+  calibrations_json           JSON string containing an ARRAY of calibrations
+  excess_flow_json            JSON string containing the flow/FE model
+  recipe_name                 plain text, recipe runs
+  recipe_order_seed           integer, recipe runs, zero is valid if present
+  recipe_snapshot_json        initial recipe object, recipe runs
+
+Area has two representations. The build stores details.active_area_cm2 as
+text. The application parses a finite positive number when selecting a
+build, locks it while recording and records the effective number separately
+in extra.active_area_cm2. Prefer that number for calculations. If absent, a
+valid build snapshot value may be shown as build-reported. Mark a derived
+fallback explicitly. Missing/invalid area is unknown. No default area exists.
+Prefer a recorded current_density channel if present. A calculated density
+in mA/cm² is 1000 × current in A / area in cm². Retain the sign.
+
+Configuration
+
+  format = "rig-control.run-context", format_version = 1
+  captured_at, software_version, python_version
+  rig_profile.profile (profile_id, friendly_name), rig_profile.devices[],
+  optional rig_profile.connections[]
+  application_settings (settings_id, friendly_name, values)
+  cached_device_state[], state_source
+
+Match devices by device_id within the run. Inspect driver, capability,
+backend, enabled state, friendly name and settings. A profile can include
+disabled or simulated devices. Cached states can include status, reported
+identity, setpoints and verification information. These are cached at start.
+They are neither a fresh instrument survey nor an operating history. Treat
+configuration.json as a second representation of the same snapshot.
+
+Calibration provenance and derived channels
+
+The session's calibrations_json entries contain name, device_id, operator,
+created_utc, notes, points[] and fit.{slope,intercept,r_squared}. Point keys
+are speed_rpm/flow_ml_per_min or reported_rh/reference_rh. An SHT45 entry
+can also include sensor_serial_number. Other recording paths may give a
+summary with device_id, device_name, kind, name, notes and the three fit
+terms at the top level. Empty lists and missing entries are valid.
+
+If available, a pump speed_setpoint gains a calibrated flow_setpoint in
+mL/min, clamped at zero minimum. This is an estimate from a command. Both
+EZO-HUM and SHT45 can supply humidity and humidity_co2_corrected (%RH).
+A corrected value outside 0–100 can be flagged uncertain. Derived readings
+share the source timestamp. Preserve recorded values without recalibrating
+them. The frozen calibration and the hardware profile explain their origin.
+
+excess_flow_json currently has version 2, calibration, current_source,
+sccm_per_amp, calculated, excess_flow, h2_fe, co_fe and assumptions. The
+formula fields are descriptive strings. Calibration may be null, an explicit
+type "none" with identity slope and zero intercept, or a saved calibration
+with inlet_ids, outlet_id, slope, intercept_sccm and other provenance. For
+device_id "excess_flow", channels can include excess_flow (SCCM), h2_fe and
+co_fe (%) and indicator_state (0 off, 1 excess only, 2 excess and FE).
+The FE values are estimates with assumptions in the snapshot. Missing FE
+is distinct from zero. The leak-check trace can be stored separately.
+
+7. DURING AND AFTER A RUN — NOTES, QC AND REVIEW
+
+UTF-8 .jsonl journals contain one JSON object per line. Read in append order
+through the last newline. Leave a partial last line for the next read. Treat
+CRLF and LF alike. A multiline note is a single JSON record with escaped
+newlines. No journal header is required. Empty or missing optional journals
+are normal. Preserve source order when replaying changes.
+
+annotations.journal.jsonl
+
+  annotation_id        string, normally UUID hex, scoped to this run
+  action               create | edit | delete
+  recorded_at          offset-aware ISO timestamp when the action was written
+  timestamp            time the note refers to on the experimental timeline
+  kind                 lab_note | qc_flag
+  text                 operator's text, up to 2,000 characters
+  origin               typed | graph
+  uncertainty_seconds  optional nonnegative number, can be zero
+  device_id, channel   optional pair for a particular signal
+
+Replay by annotation_id. A create establishes the note. Ignore duplicate
+creates. An edit replaces the full live state of an existing note, retaining
+the original creation recorded_at. Ignore edits without a live note. A
+delete removes the note and tombstones its ID, even if unknown. Ignore later
+records for that ID. Delete payload fields can be null. Sort survivors by
+timestamp, then original creation time. Display the annotation at timestamp,
+which can precede recorded_at or move on edit. A graph note can have timing
+uncertainty. Typed notes can refer to when typing began. A timed qc_flag
+contains text, not a severity enum, and need not identify a channel.
+
+run-review.journal.jsonl
+
+  {"overall_qc":"minor","end_notes":"Brief interruption, see graph note.",
+   "reviewed_at":"2026-12-15T12:00:00+00:00"}
+
+Review is optional and append-only. Last complete nonblank record in file
+order wins. Keep earlier lines for an audit view. No record means “Not
+reviewed”. Codes are not_assessed, none, minor, severe and failure. Display
+as Not assessed, None, Minor, Severe and Failure respectively. An explicit
+none is different from an assessment that was skipped. end_notes is text
+and may be empty. reviewed_at is not the run stop time. A later review can
+supersede the original after exports or after the viewer first indexed it.
+
+Keep four separate quality concepts
+
+  1. Build QC, by physical section, from the embedded build.
+  2. Timed QC annotations on the run timeline.
+  3. Overall run QC from the latest review.
+  4. The quality field of each individual measurement.
+
+None is automatically a substitute for another. Keep build notes, start
+notes, timed notes, review end notes and technical events separate as well.
+
+8. RECIPES AND EVENTS
+
+The recipe runner adds recipe_name, recipe_order_seed and recipe_snapshot_json
+to extra. The current recipe format is version 2. Its decoded keys include
+version, name, description, steps[], end_state[] and keep_recording_after_end.
+Steps have kind, id and name. A set has assignments and optional hold. An
+assignment has device_id, setting, value, unit and optional ramp. A wait has
+duration_seconds and purpose (settle or measure). A loop has device_id,
+setting, values, pass_names, unit, ramp, order and nested steps. A repeat
+has count and nested steps. Loop order can be as_listed, shuffle_once or
+shuffle_each. End-state entries have device_id, action and assignments.
+Preserve unknown step attributes. The snapshot is the initial plan.
+
+events.journal.jsonl contains timestamp, source, severity and message.
+Severity values are info, warning, error and critical. message is text.
+For source "recipe", try parsing message as a JSON string containing kind,
+detail and event-specific fields. Other events may be plain text. Keep
+unparseable messages. Examples of recipe event kinds and useful fields
+
+  recipe_started          order_seed
+  recipe_set              position
+  recipe_command          detail, sometimes amps/area_cm2 or rpm/calibration
+  recipe_ramp             position, start, target, ramp_kind, steps
+  recipe_loop_order       position, order, values, pass_names
+  recipe_wait             position, purpose, duration_seconds
+  recipe_revised          revision, position, changed, added, removed,
+                          running_changed, end_state_changed and a new
+                          recipe_snapshot_json string inside the message
+  recipe_override, recipe_override_released, recipe_override_skipped,
+  recipe_step_skipped, power_supply_mode, recipe_stopped, recipe_failed,
+  recipe_end_state, recipe_end_state_failed, recipe_recording_continues
+
+Use events for the execution timeline and changes to the original plan.
+Do not assume planned order or elapsed durations were achieved. A recording
+can continue past recipe end. A completed file export does not establish a
+successful recipe or any QC result. The measurement sequence_step_id field
+can be null throughout, including in recipe recordings.
+
+9. MEASUREMENTS, EXPORTS AND INCREMENTAL IMPORT
+
+At open the writer creates the folder, writes metadata and any configuration,
+sets state to recording and opens measurement, event and annotation journals.
+The opening and closing recording-state.json objects have schema_version,
+experiment_id, state and updated_at. On normal close acquisition detaches,
+the writer completes CSV and Excel, attempts compression and cache cleanup,
+then writes state "complete" with export_bin_seconds and optional tidy_error.
+There is no guaranteed exact stopped_at field. updated_at is a writer status
+timestamp, not a heartbeat or the final sample time. A stale "recording" can
+also indicate interrupted or unfinished finalisation. Use the observed
+measurement time extent when presenting data coverage and label it as such.
+
+Read measurements.journal.jsonl if present, otherwise decompress
+measurements.journal.jsonl.gz. A verified gzip file supersedes the plain
+copy after normal close. When both exist, read the plain one only. Retry
+discovery if the file changes during open. Hash decompressed content for
+stable comparisons. Compression changes file size and representation.
+
+One measurement per JSON line
+
+  {"device_id":"main_power_supply","channel":"current",
+   "timestamp":"2026-12-15T09:30:01.125000+00:00","value":0.5,"unit":"A",
+   "quality":"good","sequence_step_id":null}
+
+Use (device_id, channel) as the within-run signal identity. Preserve unit,
+numeric or boolean value, quality (good, uncertain, bad, stale), timestamp
+and nullable text sequence_step_id. Keep full precision and handle different
+poll rates, late samples and coincident timestamps. Don't deduplicate solely
+by timestamp. Raw journal here means the recorded sample stream, which can
+include derived channels and be filtered by recording policy.
+
+extra.recording_channels decodes to {overrides:{device_id:{channel:mode}},
+heartbeat_seconds:number}. Valid modes are always, on_change and off.
+Overrides are sparse. The default is on_change for names containing setpoint,
+ending in _limit, or equal to output_enabled, regulation_mode, running,
+valve_hold, operating_mode_readback, gas or indicator_state (case-insensitive).
+All other channels default to always. On-change filtering keeps the first
+reading, value/unit/quality changes, a periodic reminder (default 60 s) and
+possibly the last skipped sample before a change. Off means absent even if
+the channel was visible in Operation. Without a policy the rig export does
+not carry values forward. Never fill an arbitrary gap indefinitely.
+
+CSV and Excel are convenience views. They can lag or be regenerated. The
+CSV uses UTF-8 with a BOM, timestamp_utc, signal columns named like
+device.channel (optional label) [unit], then notes and qc_flags. Excel has
+Overview, Data, Units, Events, Notes and optionally Calibrations. Large
+tables can continue in numbered sheets. Excel data/event/note datetimes
+are UTC with timezone information removed. The Overview label is Run ID,
+previously Experiment ID. The raw JSON key is unchanged. Workbook text can
+be flattened or truncated. CSV doesn't contain the full metadata.
+
+The chosen bin width is configurable, normally 1 s. Bucket index is
+floor(unix_seconds / bin_seconds + 0.5). Export averages numerical samples
+except for the following last-by-timestamp channels in the current writer
+
+  indicator_state, active_setpoint, target_setpoint, alarm_state,
+  error_status, voltage_setpoint, current_limit, output_enabled, regulation_mode
+
+This list differs from the on_change recording defaults. Only on_change
+signals with a known policy are carried across measurement bins, for at most
+ceil((2 × heartbeat_seconds + bin_seconds) / bin_seconds) bins. Note-only
+rows can exist. The binned data does not preserve per-sample quality.
+extra.export_units decodes to pressure, flow, current, density and optionally
+differential_pressure. Display conversions and state labels may make exports
+look different from recorded units and codes. Consult the Units sheet for
+both. Read raw signals and their stored units for detailed analysis.
+
+10. VIEWER IMPLEMENTATION AND ACCEPTANCE CHECKS
+
+Suggested entities are current builds, runs with immutable build snapshots,
+tab-scoped metadata, signals/samples, events, annotation actions/resolved
+annotations and review history/latest review. Retain raw records as well as
+search columns. Cache each source independently. On rescan detect replaced
+files, truncation, newly created journals and transitions to gzip. Updating
+the current build must not invalidate a historical run snapshot. A changed
+review must update the run list without rereading gigabytes of samples.
+
+Useful comparison fields are project, operator, rig, build ID, electrode
+IDs, membrane, catalyst, loading, build QC by section, overall run QC, type
+of experiment, manual/recipe, protocol, nominal settings and varied keys.
+Expose a clear distinction between planned, measured and inferred values.
+Keep unrecognised fields available for new sensors and evolving forms.
+
+Code map relative to src/rig_control/
+
+  data/electrolysers.py and ui/operation/electrolyser_dialog.py
+      Build persistence, history, copy rules, field grouping, QC and custom keys
+  ui/operation/run_details.py, data/run_conditions.py, data/run_templates.py
+      Start form, key names, units, serialization and template behaviour
+  ui/operation/window.py, ui/operation/model.py, data/experiment_naming.py
+      Selection, planning, identity, snapshot and manual/recipe paths
+  application_session.py, experiment_recording.py, data/run_context.py,
+  calibrated_channels.py, flow/indicator.py, data/recording_policy.py
+      Final context merge, derived channels, equipment and recording modes
+  data/serialization.py, data/directory_writer.py, data/journal_files.py
+      Exact wire records, state transitions, compression
+  data/annotations.py, recipes/model.py, recipes/execution.py
+      Journal replay, review codes, recipe snapshots and events
+  data/incremental_export.py, data/export.py
+      CSV and workbook rendering
+
+11. WORKED IMPORT CASES IN VIEWER-HANDOFF.ZIP
+
+Point the viewer at synthetic-runs/ after extraction. These small examples
+use the application's directory writer, serializers and exporters with
+invented inputs and a simulation profile. They exercise import semantics.
+They are not lab results or recordings from connected hardware. Configuration
+has an empty cached device list and some optional context blocks are absent.
+The sample recipe and events are illustrative. No recipe was executed.
+
+Expected results
+
+  • Three runs, one real build record in the fixture, one no-build run.
+    Every run has three measurement times. All are file-complete.
+  • Flow-study is manual, with planned type Parameter sweep. Its historical
+    membrane is M1. The current build now says M2. Area is the string "5"
+    in build details and the number 5.0 in extra. The run project is Demo
+    runs, the build project Demo builds. Cathode QC is Minor, General QC
+    is the string None and Anode QC is unspecified. The repeated custom
+    name Batch has three independent values in Cathode, General and
+    Preconditioning. Preserve dry flow "0", RT and "60-80". Inlet humidity
+    is marked varied with no value. Four annotation lines resolve to one
+    edited timed QC flag called Inlet transient. Two reviews resolve to
+    minor with end notes "See edited QC flag".
+  • Repeat uses the same build ID with M2 and an edit history entry. It is
+    a recipe recording classified as Stability test. Its repeat_of links
+    to the first run. The actual recipe name is Demo wait. No review exists.
+  • Baseline has no build snapshot, no area and no overall review. Its
+    measurement stream remains independently usable.
+
+For additional importer tests, try a copy of a run without its parent, a
+legacy unsplit co2_flow, an unknown custom key, a partially written final
+journal line and a review appended after the first scan. Reindexing should
+preserve the historical values and change only the affected records.

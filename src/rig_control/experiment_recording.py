@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from dataclasses import replace
 from threading import Condition, Lock, RLock
@@ -27,8 +27,14 @@ class ExperimentRecorder:
         context_provider: Callable[[], dict[str, str]] | None = None,
         start_guard=None,
         policy_provider: Callable[[], RecordingPolicy] | None = None,
+        finish_injections: Callable[[datetime], None] | None = None,
+        finish_sidecars: Callable[[Path], None] | None = None,
     ) -> None:
         self._writer_factory = writer_factory
+        self._finish_injections = finish_injections
+        self._finish_sidecars = finish_sidecars
+        self._cutoff: datetime | None = None
+        self._injections: dict[str, datetime] = {}
         #: Which channels a new run keeps; fixed when the run starts.
         self._policy_provider = policy_provider
         self._filter: ChannelFilter | None = None
@@ -91,6 +97,7 @@ class ExperimentRecorder:
 
             writer = self._writer_factory(root_directory)
             writer.open_experiment(metadata)
+            self._injections.clear()
             self._writer = writer
             self._last_writer = writer
             self._metadata = metadata
@@ -101,7 +108,7 @@ class ExperimentRecorder:
     def record_event(self, event: Event) -> None:
         """Record a command/configuration event only while a run is active."""
         with self._lock:
-            if self._writer is not None and self._writer.is_open:
+            if self._cutoff is None and self._writer is not None and self._writer.is_open:
                 self._writer.write_event(event)
                 self._event_records_written += 1
 
@@ -154,22 +161,40 @@ class ExperimentRecorder:
         with self._finalised:
             return self._finalised.wait_for(lambda: self._finalising == 0, timeout)
 
-    def stop(self) -> None:
-        """Detach acquisition at once, then finish exports without its lock.
-
-        Final exports of a long run can take minutes, so readings stop being
-        recorded immediately rather than after an in-progress export.
-        """
+    @property
+    def stop_time(self) -> datetime | None:
         with self._lock:
-            if not self.is_recording:
-                raise RuntimeError("No experiment is being recorded")
+            return self._cutoff
+
+    def last_injection(self, device_id: str) -> datetime | None:
+        with self._lock:
+            return self._injections.get(device_id)
+
+    def stop(self) -> None:
+        """End acquisition, drain outstanding injections, then export the stopped run."""
+        with self._lock:
+            if not self.is_recording or self._cutoff is not None:
+                raise RuntimeError("No experiment is being recorded or stop already in progress")
             writer = self._writer
-            self._writer = None
+            self._cutoff = cutoff = datetime.now(UTC)
             self._finalising += 1
         assert writer is not None
         try:
-            with self._export_lock:
-                writer.close_experiment()
+            try:
+                # Polling must be able to deliver the final injection while we wait.
+                if self._finish_injections is not None:
+                    self._finish_injections(cutoff)
+            finally:
+                with self._lock:
+                    self._writer = None
+                    self._cutoff = None
+                with self._export_lock:
+                    try:
+                        directory = getattr(writer, "experiment_directory", None)
+                        if self._finish_sidecars is not None and directory is not None:
+                            self._finish_sidecars(directory)
+                    finally:
+                        writer.close_experiment()
         finally:
             with self._finalised:
                 self._finalising -= 1
@@ -186,11 +211,20 @@ class ExperimentRecorder:
                 return
 
             assert self._writer is not None
-            measurements = (
-                batch.measurements if self._filter is None
-                else self._filter.keep(batch.measurements)
-            )
-            self._writer.write_events(batch.events)
+            records = batch.measurements
+            events = batch.events
+            injections = {r.device_id: r.measurement.timestamp for r in records if r.channel == "run_number"}
+            if self._cutoff is not None:
+                # Only the injection-time channels of an outstanding result. The
+                # instrument diagnostics use the later poll timestamp.
+                records = tuple(r for r in records if injections.get(r.device_id) == r.measurement.timestamp
+                                and r.measurement.timestamp <= self._cutoff)
+                if not records:
+                    return
+                events = ()
+            measurements = records if self._filter is None else self._filter.keep(records)
+            self._writer.write_events(events)
             self._writer.write_measurements(measurements)
-            self._event_records_written += len(batch.events)
+            self._injections.update(injections)
+            self._event_records_written += len(events)
             self._measurement_records_written += len(measurements)

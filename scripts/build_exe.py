@@ -7,6 +7,7 @@ Requires: pip install -e .[hardware,build]
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -24,6 +25,8 @@ TOOL_NAME = "alicat-dump"
 # Modules PyInstaller cannot discover because they are imported dynamically.
 HIDDEN_IMPORT_PACKAGES = ["pyvisa_py", "pyvisa", "serial", "pymodbus"]
 RECENT_COMMIT_COUNT = 20
+# Package files that are not Python, bundled where the code looks for them (source -> destination).
+DATA_DIRS = [(ROOT / "src" / "rig_control" / "assets" / "icons", "rig_control/assets/icons")]
 # Files the app reads relative to its working directory; copied next to the .exe.
 SIDECAR_FILES = [
     "app-settings.default.toml",
@@ -93,6 +96,8 @@ def pyinstaller_command(
     ]
     for package in HIDDEN_IMPORT_PACKAGES:
         command += ["--collect-submodules", package]
+    for source, destination in DATA_DIRS:
+        command += ["--add-data", f"{source}{os.pathsep}{destination}"]
     return command
 
 

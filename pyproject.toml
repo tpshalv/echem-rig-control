@@ -17,6 +17,9 @@ hardware = ["pyserial>=3.5", "pyvisa>=1.14", "pyvisa-py>=0.7.2", "hidapi>=0.14",
 [project.scripts]
 echem-rig-control = "rig_control.ui.home.window:main"
 
+[tool.setuptools.package-data]
+rig_control = ["assets/icons/*.svg", "assets/icons/*.txt"]
+
 [tool.pytest.ini_options]
 markers = [
     "hardware: tests requiring connected physical hardware",

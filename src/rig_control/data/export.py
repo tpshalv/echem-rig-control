@@ -296,6 +296,45 @@ def _iter_jsonl(path: Path, end: int):
                 yield value
 
 
+def _gc_export_rows(directory: Path) -> tuple[list[str], list[list[object]]]:
+    """Flatten the recorded GC results into the compact workbook GC sheet."""
+    from rig_control.devices.agilent_990_gc.analysis import concentration_ppm
+    from rig_control.devices.agilent_990_gc.store import read_latest_records
+    from rig_control.devices.agilent_990_gc.tracker import CONFIRMED
+
+    path = directory / "gc" / "gc-runs.jsonl"
+    if not path.exists():
+        return [], []
+    records = read_latest_records(path)
+    headers = ["injection_time_pc", "run_number", "peak", "detected", "area", "height", "RT (s)",
+               "concentration", "unit", "FE (%)", "Total FE (%)", "Peak SPC (%)", "SPC (%)",
+               "CO2 depletion (%)", "carbon accounted (%)", "QC flags"]
+    rows = []
+    for record in records:
+        if record.get("status") != CONFIRMED:
+            continue
+        analysis = record.get("analysis") or {}
+        gases = analysis.get("gases") or {}
+        balance = analysis.get("carbon_balance") or {}
+        balance_gases = balance.get("gases") or {}
+        for peak in record.get("peaks", ()):
+            if not peak.get("enabled"):
+                continue
+            label = peak.get("label", "")
+            amount = concentration_ppm(peak)
+            rows.append([record.get("injection_time_pc") or record.get("sample_time_pc"),
+                         record.get("run_number"), label, bool(peak.get("detected")),
+                         peak.get("area") if peak.get("detected") else 0,
+                         peak.get("height") if peak.get("detected") else 0,
+                         peak.get("rt_s") if peak.get("detected") else "", amount,
+                         "ppm" if amount is not None else "", (gases.get(label) or {}).get("fe_percent"),
+                         analysis.get("total_fe_percent"), (balance_gases.get(label) or {}).get("spc_percent"),
+                         balance.get("single_pass_conversion_percent"),
+                         balance.get("co2_depletion_percent"), balance.get("carbon_accounted_percent"),
+                         "; ".join((analysis.get("inputs") or {}).get("qc_flags") or [])])
+    return headers, rows
+
+
 EXCEL_ROW_LIMIT = 1_048_576
 EXCEL_COLUMN_LIMIT = 16_384
 
@@ -490,6 +529,10 @@ def _write_xlsx(
         "Full readings and timestamps remain in measurements.journal.jsonl "
         "(compressed to measurements.journal.jsonl.gz once the run is complete)."]))
     overview.append(cells(overview, ["Exported at (UTC)", datetime.now(timezone.utc).replace(tzinfo=None)]))
+    gc_headers, gc_rows = _gc_export_rows(path.parent)
+    if gc_rows:
+        table("GC", gc_headers,
+              ([_excel_datetime(row[0]), *row[1:]] for row in gc_rows))
     table("Data", wide_headers,
           ([_excel_datetime(row[0]), *row[1:]] for row in wide_rows))
     # Each column's unit here, and the instrument's own unit kept in the raw log.

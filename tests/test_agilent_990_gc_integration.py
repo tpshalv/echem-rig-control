@@ -145,7 +145,8 @@ def test_status_text_shows_state_progress_results_and_alarms() -> None:
     assert rows[0][0] == "H2" and rows[0][-1] == "OUTSIDE"
 
 
-def test_a_whole_session_records_gc_runs_into_the_run_folder(tmp_path) -> None:
+@pytest.mark.parametrize("stop_during_injection", [False, True, "recipe"])
+def test_a_whole_session_records_gc_runs_into_the_run_folder(tmp_path, stop_during_injection) -> None:
     profile = RigProfile("gc_rig", "GC rig", (DeviceRole(
         "gc", "Micro GC", DeviceCapability.GAS_CHROMATOGRAPH, "agilent_990_gc", backend=DeviceBackend.SIMULATED,
         # 3 polls x 0.5 s outlasts the simulator's 1 s gap between run number and results,
@@ -162,18 +163,33 @@ def test_a_whole_session_records_gc_runs_into_the_run_folder(tmp_path) -> None:
     try:
         session.device_manager.connect("gc")
         from rig_control.data.experiment import ExperimentMetadata
-        session.experiment_recorder.start(metadata=ExperimentMetadata(
-            experiment_id="TS-GC-TEST", operator="TS", started_at=datetime.now(UTC)), root_directory=tmp_path)
-        session.polling_service.start()
-        run = session.experiment_recorder.experiment_directory
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            path = run / "gc" / "gc-runs.jsonl"
-            if path.exists() and '"confirmed"' in path.read_text(encoding="utf-8"):
-                break
-            time.sleep(0.2)
-        session.polling_service.stop()
-        session.experiment_recorder.stop()
+        metadata = ExperimentMetadata(experiment_id="TS-GC-TEST", operator="TS", started_at=datetime.now(UTC))
+        if stop_during_injection == "recipe":
+            from rig_control.recipes import EndState, Recipe, WaitStep
+            from rig_control.recipes.execution import RecipeRunState
+            session.polling_service.start()
+            session.recipe_runner.start(Recipe("GC", steps=(WaitStep(1),), end_state=EndState(keep_recording=False)),
+                                        recording_root=tmp_path, metadata=metadata)
+            result = session.recipe_runner.join(20)
+            assert result is not None and result.state is RecipeRunState.COMPLETED
+            run = session.experiment_recorder.experiment_directory
+        else:
+            session.experiment_recorder.start(metadata=metadata, root_directory=tmp_path)
+            session.polling_service.start()
+            run = session.experiment_recorder.experiment_directory
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                path = run / "gc" / "gc-runs.jsonl"
+                if stop_during_injection and session.gas_chromatographs()[0].status_snapshot().live.get("running_time_s"):
+                    break
+                if path.exists() and '"confirmed"' in path.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.2)
+            if not stop_during_injection:
+                session.polling_service.stop()
+            else:
+                assert not path.exists()
+            session.experiment_recorder.stop()
     finally:
         session.close()
     lines = [json.loads(line) for line in (run / "gc" / "gc-runs.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -189,3 +205,18 @@ def test_a_whole_session_records_gc_runs_into_the_run_folder(tmp_path) -> None:
         import gzip
         journal_text = gzip.open(next(run.glob("measurements.journal.jsonl*")), "rt", encoding="utf-8").read()
     assert '"channel":"h2_amount"' in journal_text
+
+    from openpyxl import load_workbook
+    document = json.loads((run / "gc" / "TS-GC-TEST.gcsummary").read_text(encoding="utf-8"))
+    assert len(document["injections"]) == 1
+    assert '"channel":"h2o_amount"' not in journal_text
+    workbook = load_workbook(run / "TS-GC-TEST.xlsx", read_only=True)
+    try:
+        header, *data = list(workbook["GC"].values)
+        peaks = {row[2]: dict(zip(header, row)) for row in data}
+        assert peaks["H2"]["height"] > 0
+        assert peaks["H2O"]["height"] > 0 and peaks["H2O"]["concentration"] is None
+        assert peaks["CO2"]["concentration"] < 1_000_000
+        assert peaks["H2"]["injection_time_pc"].tzinfo is None
+    finally:
+        workbook.close()

@@ -43,7 +43,7 @@ MODE_HINTS = {
         "Double-click a trace to follow it (again to cycle)  •  "
         "Shift-click two points to measure  •  Esc clears"
     ),
-    "note": "Double-click the graph to add a note at that time",
+    "note": "Click the graph to add a note at that time",
 }
 TIME_TICK_INTERVALS = (
     1,
@@ -619,6 +619,7 @@ GROUP_TITLES = {
     "Humidity": "Humidity",
     "Pressure": "Pressure",
     "Temperatures": "Temperature",
+    "GC": "GC",
     "All": "Other",
 }
 TRACE_LIST_WIDTH = 175
@@ -778,6 +779,8 @@ class DashboardPanel(ttk.LabelFrame):
             lambda: self._renderer.frame,
             on_selection=lambda _key: self.refresh(),
         )
+        self._annotations = annotations
+        self._note_ready = None
         self._notes = None
         if annotations is not None:
             from rig_control.ui.operation.annotation_ui import ChartAnnotations
@@ -790,9 +793,10 @@ class DashboardPanel(ttk.LabelFrame):
                 ),
             )
             self._notes.adds_on_double_click = False
+            self._notes.on_hint = self._note_hint
         self._canvas.bind("<Configure>", lambda _event: self.refresh())
         self._canvas.bind("<MouseWheel>", self._zoom)
-        self._canvas.bind("<ButtonPress-1>", self._start_pan)
+        self._canvas.bind("<ButtonPress-1>", self._start_pan, add="+")
         self._canvas.bind("<B1-Motion>", self._pan)
         self._rebuild_trace_list()
 
@@ -828,6 +832,11 @@ class DashboardPanel(ttk.LabelFrame):
             self._view_start, self._view_end = selected
         if self._notes is not None:
             self._notes.draw(self._renderer.mapping)
+            if self.mode == "note":
+                ready = (self._annotations.is_recording, self._renderer.mapping is not None)
+                if ready != self._note_ready:
+                    self._note_ready = ready
+                    self._note_hint()
         self._reader.redraw()  # Last, so the crosshair sits above everything.
 
     def reset_view(self) -> None:
@@ -855,6 +864,13 @@ class DashboardPanel(ttk.LabelFrame):
             padx=8, pady=1, command=lambda: self._mode_pressed(mode),
         )
 
+    def _note_hint(self, problem: str | None = None) -> None:
+        if self._annotations is None or not self._annotations.is_recording:
+            problem = "Start recording to add notes."
+        elif self._renderer.mapping is None:
+            problem = "Choose a signal with readings to place a note."
+        self._mode_hint.configure(text=problem or MODE_HINTS["note"])
+
     def _mode_pressed(self, mode: str) -> None:
         if mode == "reader" and self._reader_on.get():
             self._note_on.set(False)
@@ -868,9 +884,12 @@ class DashboardPanel(ttk.LabelFrame):
         cursor = {"reader": "crosshair", "note": "plus"}.get(mode, "")
         if self._notes is not None:
             self._notes.adds_on_double_click = mode == "note"
+            self._notes.adds_on_click = mode == "note"
             self._notes.idle_cursor = cursor
         self._canvas.configure(cursor=cursor)
+        self._pan_origin = None
         self._mode_hint.configure(text=MODE_HINTS.get(mode, NAVIGATION_HINT))
+        self._note_ready = None
         self.refresh()
 
     def diagnostic_metrics(self) -> dict[str, int]:

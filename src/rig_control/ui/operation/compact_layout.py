@@ -197,7 +197,8 @@ def system_layout(
 ) -> SystemLayout:
     """Arrange one system's rows; ``only`` keeps just those lines (for Overview)."""
 
-    rows = tuple(rows)
+    rows = tuple(row for row in rows
+                 if not (row.device_id == "excess_flow" and row.channel in {"h2_fe", "co_fe"}))
     devices: dict[str, str] = {}
     by_key = {row.key: row for row in rows}
     notes: list[OperationChannelRow] = []

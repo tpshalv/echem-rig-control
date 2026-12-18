@@ -7,22 +7,24 @@ The launcher itself is a small window: the active rig, then one tile per
 feature saying what it is for, with Operation as the main way in.
 """
 
+import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
 from rig_control.build_stamp import build_stamp
-from rig_control.ui.common.theme_v2 import apply_v2_theme
+from rig_control.ui.common.icons import TILE_SIZE, display_scale, icon_tile
+from rig_control.ui.common.theme_v2 import PANEL, apply_v2_theme
 from rig_control.ui.home.model import FEATURE_DEVICE_SETUP, FEATURE_DIAGNOSTICS, FEATURE_OPERATION
 from rig_control.ui.home.window import HomeWindow
 from rig_control.ui.operation.window_v2 import OperationWindowV2
 
 _TILES = (
     (FEATURE_OPERATION, "Operation", "Monitor and set the rig, record runs and build recipes.",
-     "_open_operation", "Accent.TButton"),
+     "_open_operation", "Accent.TButton", "chart-line"),
     (FEATURE_DEVICE_SETUP, "Device setup", "Add, edit and check the devices in this rig profile.",
-     "_open_device_setup", "TButton"),
+     "_open_device_setup", "TButton", "plug-connected"),
     (FEATURE_DIAGNOSTICS, "Diagnostics", "Test connections, read settings and watch runtime health.",
-     "_open_diagnostics", "TButton"),
+     "_open_diagnostics", "TButton", "stethoscope"),
 )
 
 
@@ -35,12 +37,13 @@ class HomeWindowV2(HomeWindow):
         root = self._root
         stamp = build_stamp()
         root.title("Echem Rig Control" + (f"  -  build {stamp}" if stamp else "") + "  (v2 layout)")
-        root.geometry("780x310")
-        root.minsize(640, 300)
+        root.geometry("900x370")
+        root.minsize(720, 340)
         main = ttk.Frame(root, padding=(20, 16, 20, 14))
         self._main = main
         main.grid(row=0, column=0, sticky="nsew")
         main.columnconfigure(0, weight=1)
+        main.rowconfigure(2, weight=1)  # the cards take any extra height
 
         ttk.Label(main, text="Echem rig control", style="Title.TLabel").grid(row=0, column=0, sticky="w")
 
@@ -59,23 +62,41 @@ class HomeWindowV2(HomeWindow):
 
         tiles = ttk.Frame(main)
         tiles.grid(row=2, column=0, sticky="nsew")
+        tiles.rowconfigure(0, weight=1)
         self._launch_buttons = {}
-        for column, (feature, title, blurb, method, style) in enumerate(_TILES):
+        # Held here so Tk keeps the images; a missing icon leaves an empty slot the same size.
+        self._tile_icons = {}
+        icon_size = round(TILE_SIZE * display_scale(root))
+        for column, (feature, title, blurb, method, style, icon) in enumerate(_TILES):
             tiles.columnconfigure(column, weight=1, uniform="tile")
-            tile = ttk.Frame(tiles, style="Card.TFrame", padding=(12, 10))
-            tile.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
+            tile = ttk.Frame(tiles, style="Card.TFrame", padding=(16, 14))
+            tile.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 12, 0))
             tile.columnconfigure(0, weight=1)
             tile.rowconfigure(1, weight=1)
+            # The icon sits top right, beside the title and description.
+            slot = tk.Frame(tile, width=icon_size, height=icon_size, background=PANEL,
+                            borderwidth=0, highlightthickness=0)
+            slot.grid(row=0, column=1, rowspan=2, sticky="ne", padx=(12, 0))
+            slot.grid_propagate(False)
+            image = icon_tile(root, icon)
+            if image is not None:
+                self._tile_icons[feature] = image
+                tk.Label(slot, image=image, background=PANEL, borderwidth=0,
+                         highlightthickness=0, padx=0, pady=0).place(x=0, y=0)
             ttk.Label(tile, text=title, style="Heading.Card.TLabel").grid(row=0, column=0, sticky="w")
-            ttk.Label(tile, text=blurb, style="Muted.Card.TLabel", wraplength=200,
-                      justify="left").grid(row=1, column=0, sticky="nw", pady=(4, 10))
+            description = ttk.Label(tile, text=blurb, style="Muted.Card.TLabel",
+                                    wraplength=200 - icon_size, justify="left")
+            description.grid(row=1, column=0, sticky="new", pady=(6, 14))
+            # Wrap to the card's width as the window is resized.
+            description.bind("<Configure>",
+                             lambda event: event.widget.configure(wraplength=max(event.width, 80)))
             button = ttk.Button(tile, text=f"Open {title.lower()}", style=style,
                                 command=getattr(self, method))
-            button.grid(row=2, column=0, sticky="w")
+            button.grid(row=2, column=0, columnspan=2, sticky="w")
             self._launch_buttons[feature] = button
 
         footer = ttk.Frame(main)
-        footer.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        footer.grid(row=3, column=0, sticky="ew", pady=(20, 0))
         footer.columnconfigure(1, weight=1)
         self._settings_button = ttk.Button(footer, text="Settings…", command=self._open_settings)
         self._settings_button.grid(row=0, column=0, sticky="w")

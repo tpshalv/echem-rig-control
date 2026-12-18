@@ -15,10 +15,12 @@ from threading import Lock
 from time import time
 
 from rig_control.devices.agilent_990_gc import codes
+from rig_control.devices.agilent_990_gc.analysis import concentration_ppm, unit_factor
+from rig_control.devices.agilent_990_gc.configuration import GcSettings
 from rig_control.devices.agilent_990_gc.modbus import InputRegisterSource
 from rig_control.devices.agilent_990_gc.register_map import RegisterMap, encode_row
 
-#: Plausible values for each peak slot: (amount, retention time s, area, height).
+#: Plausible values for each peak slot: (amount in ppm, retention time s, area, height).
 NOMINAL_PEAKS = {
     (1, 1): (1500.0, 49.0, 2.1e5, 9.0e4),  # H2
     (1, 2): (800.0, 70.0, 6.0e4, 2.0e4),  # CO
@@ -72,7 +74,8 @@ class GcSimulator:
         self.set(codes.INSTRUMENT_STATE, 4)
 
     def post_results(self, peaks: dict[tuple[int, int], tuple[float, float, float, float] | None],
-                     *, sample_type: int = 0, unknown_peaks: int = 0) -> None:
+                     *, sample_type: int = 0, unknown_peaks: int = 0,
+                     settings: GcSettings | None = None) -> None:
         """Second stage, about a second later: the results themselves."""
         total = 0.0
         for (channel, peak), values in peaks.items():
@@ -80,7 +83,12 @@ class GcSimulator:
                 self.clear_peak(channel, peak)
             else:
                 self.set_peak(channel, peak, *values)
-                total += values[0]
+                # Synthetic sum is in ppm, even for a method with mixed units.
+                if settings is None:
+                    total += values[0]
+                elif (slot := settings.slot(channel, peak)) and slot.enabled:
+                    total += concentration_ppm({"label": slot.label, "amount_units": slot.amount_unit,
+                                                "detected": True, "amount": values[0]}) or 0.0
         self.set(codes.SUM_OF_CONCENTRATIONS, total)
         self.set(codes.SAMPLE_TYPE, sample_type)
         self.set(codes.UNKNOWN_PEAKS, unknown_peaks)
@@ -98,6 +106,7 @@ class CyclingGcSimulator:
     """A GC repeating one method forever: run, report results in two stages, wait."""
 
     def __init__(self, register_map: RegisterMap, *, run_time_s: float = 60.0, cycle_s: float = 75.0,
+                 settings: Callable[[], GcSettings | None] = lambda: None,
                  first_run_number: int = 1, clock: Callable[[], float] = time, seed: int = 990) -> None:
         if not 0 < run_time_s < cycle_s - 1:
             raise ValueError("run time must be positive and leave time to post results")
@@ -106,14 +115,22 @@ class CyclingGcSimulator:
         self._clock = clock
         self._origin = clock()
         self._seed = seed
+        self._settings = settings
         self.simulator.set(codes.SEQUENCE_STATE, codes.AUTOMATION)
 
     def _peaks(self, run_index: int) -> dict[tuple[int, int], tuple[float, float, float, float] | None]:
         rng = random.Random(self._seed * 100003 + run_index)
         drift = 1 + 0.1 * math.sin(run_index / 15)
-        return {key: (amount * drift * rng.uniform(0.97, 1.03), rt + rng.uniform(-0.2, 0.2),
-                      area * drift * rng.uniform(0.97, 1.03), height * drift * rng.uniform(0.97, 1.03))
-                for key, (amount, rt, area, height) in NOMINAL_PEAKS.items()}
+        settings = self._settings()
+        peaks = {}
+        for key, (amount, rt, area, height) in NOMINAL_PEAKS.items():
+            # Leave room for the other peaks even at maximum CO2 drift.
+            variation = rng.uniform(0.99, 1.01) if key == (2, 2) else drift * rng.uniform(0.97, 1.03)
+            slot = settings.slot(*key) if settings else None
+            factor = unit_factor(slot.amount_unit) if slot else None
+            reported = amount * variation * 1e-6 / (factor or 1e-6)
+            peaks[key] = (reported, rt + rng.uniform(-0.2, 0.2), area * variation, height * variation)
+        return peaks
 
     def registers(self) -> list[int]:
         now = self._clock()
@@ -134,7 +151,7 @@ class CyclingGcSimulator:
             sim.set(codes.RUN_NUMBER, self._first + completed - 1)
             sim.set_injection_time(injection.replace(microsecond=0))
         if posted:
-            sim.post_results(self._peaks(posted - 1))
+            sim.post_results(self._peaks(posted - 1), settings=self._settings())
         return sim.registers()
 
 

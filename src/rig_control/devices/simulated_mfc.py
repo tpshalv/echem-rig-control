@@ -24,6 +24,7 @@ class SimulatedMassFlowController(MassFlowController):
         self._status = DeviceStatus.DISCONNECTED
         self._flow_setpoint = 0.0
         self._measured_flow = 0.0
+        self._measurement_override = False
 
     @property
     def device_id(self) -> str:
@@ -51,6 +52,8 @@ class SimulatedMassFlowController(MassFlowController):
     def set_flow_setpoint(self, flow: float, unit: str = "") -> None:
         self._require_ready()
         self._flow_setpoint = self._validate_flow(flow, unit)
+        if not self._measurement_override:
+            self._measured_flow = self._flow_setpoint
 
     def measure_flow(self) -> Measurement:
         self._require_ready()
@@ -65,12 +68,14 @@ class SimulatedMassFlowController(MassFlowController):
 
         self._require_ready()
         self._measured_flow = self._validate_flow(flow)
+        self._measurement_override = True
 
     def enter_safe_state(self) -> None:
         """Set requested and measured flow to zero."""
 
         self._flow_setpoint = 0.0
         self._measured_flow = 0.0
+        self._measurement_override = False
 
     def _require_ready(self) -> None:
         if self.status is not DeviceStatus.READY:

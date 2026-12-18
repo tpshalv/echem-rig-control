@@ -10,7 +10,9 @@ value shows its quality and the time it was read.
 """
 
 import tkinter as tk
+from datetime import datetime
 from collections.abc import Callable
+import re
 from tkinter import ttk
 
 from rig_control.ui.common.theme_v2 import (
@@ -331,3 +333,165 @@ def _set(widget: tk.Label | ttk.Button, **options: object) -> None:
     changed = {name: value for name, value in options.items() if str(widget.cget(name)) != str(value)}
     if changed:
         widget.configure(**changed)
+
+
+_GC_METRICS = (
+    ("amount", "Conc. (ppm)"), ("area", "Peak area"), ("height", "Peak height"),
+    ("rt", "RT (s)"), ("fe", "FE (%)"), ("spc", "SPC (%)"),
+    ("normalized", "CO:H₂ (%)"), ("percent_of_co2_in", "% of CO₂ in"), ("detected", "Detected"),
+)
+_GC_SUFFIXES = tuple(sorted((metric for metric, _ in _GC_METRICS), key=len, reverse=True))
+_GC_SUMMARY = {
+    "total_fe": "Total FE", "spc": "SPC", "carbon_accounted": "Carbon accounted",
+    "co2_depletion": "CO₂ depletion", "co_h2_ratio": "CO:H₂ ratio",
+    "outlet_to_inlet_flow": "Outlet / inlet flow",
+}
+_GC_ORDER = ("h2", "co", "ch4", "co2", "h2o")
+
+
+def _species_title(species: str) -> str:
+    """Keep formulas unambiguous: H2O/CH4, not the misleading Ch2/Ch4."""
+    key = species.casefold()
+    if key in {"h2", "co", "co2", "h2o", "ch4", "c2h4", "c2h6", "c3h6", "c3h8"}:
+        return key.upper()
+    if re.fullmatch(r"c?\d*h?\d*(?:o\d*)?(?:n\d*)?", key) and any(c.isdigit() for c in key):
+        return species.upper()
+    return species.replace("_", " ").title()
+
+
+def _gc_result_parts(channel: str) -> tuple[str, str] | None:
+    if channel == "run_number" or channel in _GC_SUMMARY:
+        return "Summary", channel
+    for suffix in _GC_SUFFIXES:
+        marker = "_" + suffix
+        if channel.endswith(marker) and channel != suffix:
+            return channel[:-len(marker)], suffix
+    return None
+
+
+class GcResultsGrid(tk.Frame):
+    """A compact species-by-result table for the GC tab."""
+
+    def __init__(self, parent: tk.Misc, *, on_trend: Callable[[tuple[str, str]], None]) -> None:
+        super().__init__(parent, background=PANEL)
+        self._on_trend = on_trend
+        self._shape = None
+        self._cells: dict[tuple[str, str], tk.Label] = {}
+
+    def show(self, rows: tuple[OperationChannelRow, ...]) -> None:
+        values: dict[tuple[str, str], OperationChannelRow] = {}
+        species: list[str] = []
+        for row in rows:
+            parts = _gc_result_parts(row.channel)
+            if parts is None:
+                continue
+            item, metric = parts
+            if item not in species:
+                species.append(item)
+            values[(item, metric)] = row
+        species = sorted((item for item in species if item != "Summary"),
+                         key=lambda item: _GC_ORDER.index(item) if item in _GC_ORDER else len(_GC_ORDER))
+        metrics = [metric for metric, _ in _GC_METRICS if any((item, metric) in values for item in species)]
+        totals = [key for key in _GC_SUMMARY if ("Summary", key) in values]
+        shape = (tuple(species), tuple(metrics), tuple(totals))
+        if shape != self._shape:
+            self._build(species, metrics, totals)
+            self._shape = shape
+        run = values.get(("Summary", "run_number"))
+        if run and run.timestamp is not None:
+            stamp = run.timestamp.astimezone()
+            elapsed = max(0, int((datetime.now(stamp.tzinfo) - stamp).total_seconds()))
+            age = f"{elapsed // 3600}h {elapsed % 3600 // 60}m" if elapsed >= 3600 else f"{elapsed // 60}m {elapsed % 60:02d}s"
+            status = "Confirmed" if run.quality == "good" else run.quality.capitalize()
+            _set(self._header, text=f"Injection {run.value:g}   ·   {stamp:%H:%M:%S}   ·   {age} ago   ·   {status}",
+                 foreground=GOOD_TEXT if run.quality == "good" else NOTICE_TEXT)
+        else:
+            _set(self._header, text="Waiting for a confirmed injection", foreground=MUTED)
+        for (item, metric), label in self._cells.items():
+            row = values.get((item, metric))
+            label._gc_row = row  # type: ignore[attr-defined]
+            text = format_value(row)
+            colour = _SEVERITY_COLOURS.get(severity(row), "") if row else ""
+            if row is None or row.value is None:
+                colour = FAINT
+            elif metric == "detected":
+                text = "Yes" if row.value else "No"
+                if not row.value:
+                    colour = NOTICE_TEXT
+            elif metric in {"fe", "total_fe"} and row.value > 100:
+                colour = ERROR
+            if item == "Summary" and row and row.value is not None and row.unit == "%":
+                text += "%"
+            _set(label, text=text, foreground=colour or TEXT)
+
+    def _cell(self, parent, row, column, key):
+        label = tk.Label(parent, background=PANEL, font=VALUE_FONT, anchor="e")
+        label.grid(row=row, column=column, sticky="ew", padx=8, pady=2)
+        label.bind("<Double-1>", lambda _event: self._trend(label))
+        self._cells[key] = label
+
+    def _build(self, species: list[str], metrics: list[str], totals: list[str]) -> None:
+        for child in self.winfo_children():
+            child.destroy()
+        self._cells.clear()
+        self.columnconfigure(0, weight=1)
+        self._header = tk.Label(self, text="Waiting for a confirmed injection", font=HEADING_FONT,
+                                background=PANEL, foreground=MUTED, anchor="w")
+        self._header.grid(row=0, column=0, sticky="ew", padx=8, pady=6)
+        if not species:
+            return
+        table = tk.Frame(self, background=PANEL)
+        table.grid(row=1, column=0, sticky="ew")
+        for column, item in enumerate(species, start=1):
+            table.columnconfigure(column, weight=1, minsize=74)
+            tk.Label(table, text=_species_title(item), font=BOLD_FONT, background=PANEL,
+                     foreground=TEXT).grid(row=0, column=column, sticky="e", padx=8, pady=4)
+        for r, metric in enumerate(metrics, start=1):
+            tk.Label(table, text=dict(_GC_METRICS)[metric], font=BODY_FONT, background=PANEL,
+                     foreground=MUTED).grid(row=r, column=0, sticky="w", padx=8, pady=2)
+            for column, item in enumerate(species, start=1):
+                self._cell(table, r, column, (item, metric))
+        tk.Frame(self, height=1, background=BORDER_SOFT).grid(row=2, column=0, sticky="ew", padx=8, pady=8)
+        strip = tk.Frame(self, background=PANEL)
+        strip.grid(row=3, column=0, sticky="ew")
+        for index, key in enumerate(totals):
+            r, c = divmod(index, 3)
+            strip.columnconfigure(c * 2 + 1, weight=1)
+            tk.Label(strip, text=_GC_SUMMARY[key], font=BOLD_FONT, background=PANEL,
+                     foreground=MUTED).grid(row=r, column=c * 2, sticky="w", padx=8, pady=4)
+            self._cell(strip, r, c * 2 + 1, ("Summary", key))
+
+    def _trend(self, widget: tk.Label) -> None:
+        row = getattr(widget, "_gc_row", None)
+        if row is not None and isinstance(row.value, (int, float)) and not row.writable:
+            self._on_trend(row.key)
+
+
+class GcTabPanel(tk.Frame):
+    """Analytical results per instrument. Diagnostics stay in the GC viewer."""
+
+    def __init__(self, parent: tk.Misc, *, on_trend) -> None:
+        super().__init__(parent, background=PANEL)
+        self.columnconfigure(0, weight=1)
+        self._on_trend = on_trend
+        self._grids: dict[str, GcResultsGrid] = {}
+        self._empty = tk.Label(self, text="Start monitoring to see GC results", background=PANEL, foreground=MUTED)
+
+    def show(self, rows: tuple[OperationChannelRow, ...]) -> None:
+        groups: dict[str, list[OperationChannelRow]] = {}
+        for row in rows:
+            groups.setdefault(row.device_id, []).append(row)
+        if not groups:
+            self._empty.grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        else:
+            self._empty.grid_remove()
+        for key in self._grids.keys() - groups.keys():
+            self._grids.pop(key).destroy()
+        for index, (key, group) in enumerate(groups.items()):
+            if key not in self._grids:
+                self._grids[key] = GcResultsGrid(self, on_trend=self._on_trend)
+            grid = self._grids[key]
+            grid.grid(row=index, column=0, sticky="ew", padx=6, pady=4)
+            grid.show(tuple(group))
+            if len(groups) > 1:
+                _set(grid._header, text=f"{group[0].device_name}   ·   {grid._header.cget('text')}")

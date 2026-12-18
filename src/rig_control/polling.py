@@ -449,6 +449,12 @@ class PollingService:
                 self._failed_device_ids.add(device_id)
                 continue
 
+            # A GC injection replaces the entire analytical snapshot. In particular,
+            # missing retention times and unavailable FE must expire together.
+            if any(record.channel == "run_number" for record in records):
+                for key in tuple(latest):
+                    if key[0] == device_id:
+                        del latest[key]
             for record in records:
                 latest[(record.device_id, record.channel)] = record
                 if record.channel == "output_enabled" and not record.measurement.value:

@@ -48,7 +48,7 @@ class AnnotationHub:
 
     @property
     def is_recording(self) -> bool:
-        return bool(self._view_model.is_recording)
+        return bool(self._view_model.is_recording and not getattr(self._view_model, "waiting_for_gc", False))
 
     @property
     def run_started_at(self) -> datetime | None:
@@ -82,16 +82,17 @@ class AnnotationHub:
         placement: GraphPlacement,
         signal: tuple[str, str] | None,
         signal_label: str | None,
-    ) -> None:
+    ) -> str | None:
+        """Open the editor, or return a reason to display beside the plot."""
         if not self._require_recording("add notes"):
-            return
+            return "Start recording to add notes."
         started = self.run_started_at
         if started is not None and placement.timestamp < started:
             # Graphs also show monitoring from before the run; say so before
             # the note is typed rather than refusing it afterwards.
-            self._on_status("That point is before this recording started; notes "
-                            "can only be placed within the run.")
-            return
+            problem = "That point is before this recording started. Choose a time within the run."
+            self._on_status(problem)
+            return problem
         context = time_context(placement.timestamp)
         context += f" · ±{format_duration(placement.uncertainty_seconds)}"
         if placement.snapped:
@@ -109,6 +110,7 @@ class AnnotationHub:
             ))
 
         AnnotationDialog(parent, title="Add note", context=context, on_done=done)
+        return None
 
     def edit(self, parent: tk.Misc, note: Annotation) -> None:
         if not self._require_recording("change notes"):
@@ -188,6 +190,8 @@ class ChartAnnotations:
         #: Whether a double-click adds a note; a chart with mode buttons
         #: turns this on only while its Add note mode is active.
         self.adds_on_double_click = True
+        self.adds_on_click = False
+        self.on_hint: Callable[[str | None], None] | None = None
         #: Cursor to restore after moving a note, matching the chart's mode.
         self.idle_cursor = ""
         self._overlay = AnnotationOverlay(canvas)
@@ -220,29 +224,37 @@ class ChartAnnotations:
         self._overlay.draw(cluster_markers(notes, mapping), mapping)
 
     def _on_double_click(self, event: tk.Event) -> str | None:
+        if not self.adds_on_double_click:
+            return None
+        return self._add_at(event)
+
+    def _add_at(self, event: tk.Event) -> str | None:
         # The time comes from the frame that was on screen when clicked.
         mapping = self._mapping
-        if not self.adds_on_double_click or self._moving is not None or mapping is None:
+        if self._moving is not None or mapping is None:
             return None
         if not mapping.contains(event.x, event.y):
             return None
-        if not self._hub.require_recording("add notes"):
-            return "break"
         signal = self._signal_at(event.x, event.y)
-        self._hub.add_from_graph(
+        problem = self._hub.add_from_graph(
             self._canvas, self._hub.placement(event.x, mapping, signal), signal,
             self._signal_label(signal) if signal is not None else None,
         )
+        if self.on_hint is not None:
+            self.on_hint(problem)
         return "break"
 
     def _on_click(self, event: tk.Event) -> str | None:
         if self._marker_clicked:
             self._marker_clicked = False
-            return None
+            return "break"
         if self._popup.pinned:
             self._popup.hide(force=True)
         note, mapping = self._moving, self._mapping
         if note is None:
+            if self.adds_on_click:
+                self._add_at(event)
+                return "break"
             return None
         self._cancel_move()
         if mapping is None or not mapping.contains(event.x, event.y):

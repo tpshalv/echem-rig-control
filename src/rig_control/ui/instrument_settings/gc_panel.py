@@ -11,8 +11,10 @@ import tkinter as tk
 from tkinter import ttk
 
 from rig_control.devices.agilent_990_gc.codes import DEFAULT_TABLES
-from rig_control.devices.agilent_990_gc.configuration import GcSettings, PeakSlot
-from rig_control.instrument_settings.gc import GcSettingsService
+from rig_control.devices.agilent_990_gc.configuration import (
+    FLOW_AUTO, FLOW_INLET, FLOW_NONE, GcSettings, PeakSlot,
+)
+from rig_control.instrument_settings.gc import GcInstrumentChoices, GcSettingsService
 from rig_control.ui.common.theme import MUTED_TEXT, SECTION_FONT
 from rig_control.ui.instrument_settings.base import InstrumentSettingsPanel
 
@@ -28,6 +30,28 @@ _GENERAL = (
     ("confirmation_polls", "Confirmation polls",
      "Unchanged polls before a run's results are confirmed (polls are about 2 s apart)."),
 )
+
+
+def flow_options(choices: GcInstrumentChoices, current: str, *, fallback: bool) -> list[tuple[str, str]]:
+    """(value, text) for the flow source or its fallback; a saved value not on the rig is kept."""
+    outlets = [(key, f"{key} (outlet {kind})") for key, kind in choices.outlets]
+    inlet = (FLOW_INLET, "Inlet: sum of the MFCs (assumes outlet = inlet)")
+    options = ([inlet, (FLOW_NONE, "None: leave FE blank")] + outlets if fallback
+               else [(FLOW_AUTO, "Auto: outlet BPR, else outlet flow meter")] + outlets + [inlet])
+    if current and current not in {value for value, _text in options}:
+        options.append((current, f"{current} (not on this rig)"))
+    return options
+
+
+def current_options(choices: GcInstrumentChoices, current: str) -> list[tuple[str, str]]:
+    options = [("", "Same as the excess-flow current source")] + [(key, key) for key in choices.supplies]
+    if current and current not in choices.supplies:
+        options.append((current, f"{current} (not on this rig)"))
+    return options
+
+
+def parse_gas_list(text: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in text.replace(";", ",").split(",") if part.strip())
 
 
 def parse_code_names(text: str) -> dict[str, dict[int, str]]:
@@ -65,6 +89,10 @@ class GcSettingsPanel(InstrumentSettingsPanel):
         self._device_var = tk.StringVar(master=self)
         self._general: dict[str, tk.StringVar] = {key: tk.StringVar(master=self) for key, *_ in _GENERAL}
         self._slot_rows: list[dict] = []
+        self._analysis = {key: tk.StringVar(master=self) for key in
+                          ("flow_source", "flow_fallback", "current_source", "averaging_window_s", "fe_gases")}
+        self._choice_lists: dict[str, list[tuple[str, str]]] = {}
+        self._co2_inlets: dict[str, tk.BooleanVar] = {}
         self._loaded_device = ""
         self._build()
         self.refresh()
@@ -96,8 +124,47 @@ class GcSettingsPanel(InstrumentSettingsPanel):
             ttk.Label(general, text=hint, foreground=MUTED_TEXT, wraplength=380, justify="left").grid(
                 row=row, column=2, sticky="w", padx=(10, 0), pady=3)
 
+        analysis = ttk.LabelFrame(self, text="Faradaic efficiency and carbon balance", padding=8)
+        analysis.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        analysis.columnconfigure(2, weight=1)
+        ttk.Label(analysis, wraplength=620, foreground=MUTED_TEXT, justify="left", text=(
+            "Calculated for each confirmed run from the GC amounts (the peak's amount unit must be %, ppm "
+            "or fraction), the flow and the current averaged up to the sample time (injection "
+            "time minus the transit delay). Saved in the GC files and the run's .gcsummary for the "
+            "viewer.")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        self._combos: dict[str, ttk.Combobox] = {}
+        rows = (("flow_source", "Flow for FE", "The outlet flow is the right one: it includes the products. "
+                 "Auto uses the outlet BPR, else an outlet flow meter."),
+                ("flow_fallback", "If unavailable, use", "Used when the flow above has no reading near the "
+                 "sample time. Inlet flow ignores the volume the products add."),
+                ("current_source", "Current from", "Supply whose current is averaged for FE."))
+        for row, (key, label, hint) in enumerate(rows, start=1):
+            ttk.Label(analysis, text=label).grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=3)
+            combo = ttk.Combobox(analysis, state="readonly", width=40)
+            combo.grid(row=row, column=1, sticky="nw", pady=3)
+            combo.bind("<<ComboboxSelected>>", lambda _event, k=key, c=combo: self._choose(k, c))
+            self._combos[key] = combo
+            ttk.Label(analysis, text=hint, foreground=MUTED_TEXT, wraplength=230, justify="left").grid(
+                row=row, column=2, sticky="w", padx=(10, 0), pady=3)
+        for row, (key, label, hint, width) in enumerate((
+                ("averaging_window_s", "Averaging window (s)",
+                 "Flow and current are averaged over this trailing window before the sample/injection time.", 9),
+                ("fe_gases", "Gases in total FE", "Peak labels, comma separated, e.g. H2, CO.", 24)), start=4):
+            ttk.Label(analysis, text=label).grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=3)
+            ttk.Entry(analysis, textvariable=self._analysis[key], width=width).grid(
+                row=row, column=1, sticky="nw", pady=3)
+            ttk.Label(analysis, text=hint, foreground=MUTED_TEXT, wraplength=230, justify="left").grid(
+                row=row, column=2, sticky="w", padx=(10, 0), pady=3)
+        ttk.Label(analysis, text="CO2 inlet MFCs").grid(row=6, column=0, sticky="nw", padx=(0, 8), pady=3)
+        self._co2_frame = ttk.Frame(analysis)
+        self._co2_frame.grid(row=6, column=1, sticky="nw", pady=3)
+        ttk.Label(analysis, text="CO2 fed to the cell, the carbon-balance basis: each gas out is shown as % "
+                  "of it. None ticked = every MFC.",
+                  foreground=MUTED_TEXT, wraplength=230, justify="left").grid(
+            row=6, column=2, sticky="w", padx=(10, 0), pady=3)
+
         peaks = ttk.LabelFrame(self, text="Peaks", padding=8)
-        peaks.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        peaks.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         ttk.Label(peaks, wraplength=620, foreground=MUTED_TEXT, justify="left", text=(
             "Name each position of the GC's peak tables as PROstation's method has it. Results are "
             "recorded under these labels and units; a peak whose retention time falls outside its "
@@ -109,7 +176,7 @@ class GcSettingsPanel(InstrumentSettingsPanel):
         self._peaks_frame = peaks
 
         codes = ttk.LabelFrame(self, text="Code names", padding=8)
-        codes.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        codes.grid(row=6, column=0, sticky="ew", pady=(10, 0))
         ttk.Label(codes, wraplength=620, foreground=MUTED_TEXT, justify="left", text=(
             "Extra or corrected names for codes the GC reports, one per line as 'table code = name', "
             f"e.g. 'calibration_status 2 = out of date'. Tables: {', '.join(DEFAULT_TABLES)}. Raw codes "
@@ -118,10 +185,10 @@ class GcSettingsPanel(InstrumentSettingsPanel):
         self._codes_text.grid(row=1, column=0, sticky="ew", pady=(6, 0))
 
         self._status = ttk.Label(self, wraplength=620, justify="left")
-        self._status.grid(row=6, column=0, sticky="w", pady=(10, 4))
+        self._status.grid(row=7, column=0, sticky="w", pady=(10, 4))
         ttk.Label(self, text="Apply saves these settings.", foreground=MUTED_TEXT).grid(
-            row=7, column=0, sticky="w", pady=(0, 8))
-        for widget in (self, general, peaks, codes):
+            row=8, column=0, sticky="w", pady=(0, 8))
+        for widget in (self, general, analysis, peaks, codes):
             for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
                 widget.bind(sequence, self._scroll_from_event, add="+")
 
@@ -154,6 +221,7 @@ class GcSettingsPanel(InstrumentSettingsPanel):
                                   f"Settings file: {view.settings_path} (version {settings.version}).")
         for key, *_ in _GENERAL:
             self._general[key].set(f"{getattr(settings, key):g}")
+        self._load_analysis(settings)
         for row in self._slot_rows:
             for widget in row["widgets"]:
                 widget.destroy()
@@ -179,6 +247,42 @@ class GcSettingsPanel(InstrumentSettingsPanel):
         self._codes_text.delete("1.0", "end")
         self._codes_text.insert("1.0", format_code_names(settings.code_names))
         self._status.configure(text="")
+
+    def _choose(self, key: str, combo: ttk.Combobox) -> None:
+        index = combo.current()
+        if index >= 0:
+            self._analysis[key].set(self._choice_lists[key][index][0])
+
+    def _load_analysis(self, settings: GcSettings) -> None:
+        try:
+            choices = self._service.instrument_choices()
+        except Exception:  # noqa: BLE001 - the saved values are still shown
+            choices = GcInstrumentChoices((), (), ())
+        self._choice_lists = {
+            "flow_source": flow_options(choices, settings.flow_source, fallback=False),
+            "flow_fallback": flow_options(choices, settings.flow_fallback, fallback=True),
+            "current_source": current_options(choices, settings.current_source),
+        }
+        for key, options in self._choice_lists.items():
+            value = getattr(settings, key)
+            combo = self._combos[key]
+            combo.configure(values=[text for _value, text in options])
+            index = next((i for i, (option, _text) in enumerate(options) if option == value), 0)
+            combo.current(index)
+            self._analysis[key].set(options[index][0])
+        self._analysis["averaging_window_s"].set(f"{settings.averaging_window_s:g}")
+        self._analysis["fe_gases"].set(", ".join(settings.fe_gases))
+        for child in self._co2_frame.winfo_children():
+            child.destroy()
+        self._co2_inlets = {}
+        inlets = list(choices.inlets) + [key for key in settings.co2_inlet_ids if key not in choices.inlets]
+        for column, key in enumerate(inlets):
+            variable = tk.BooleanVar(master=self, value=key in settings.co2_inlet_ids)
+            ttk.Checkbutton(self._co2_frame, text=key, variable=variable).grid(
+                row=column // 3, column=column % 3, sticky="w", padx=(0, 8))
+            self._co2_inlets[key] = variable
+        if not inlets:
+            ttk.Label(self._co2_frame, text="No MFC on this rig", foreground=MUTED_TEXT).grid(row=0, column=0)
 
     def settings_from_form(self) -> GcSettings:
         def number(key: str, label: str) -> float:
@@ -207,10 +311,20 @@ class GcSettingsPanel(InstrumentSettingsPanel):
         polls = number("confirmation_polls", "Confirmation polls")
         if polls != int(polls):
             raise ValueError("Confirmation polls must be a whole number")
+        try:
+            window = float(self._analysis["averaging_window_s"].get())
+        except ValueError:
+            raise ValueError("Averaging window must be a number") from None
         return GcSettings(tuple(slots), number("method_run_time_s", "Method run time"),
                           number("stale_after_s", "Stale warning time"),
                           number("transit_delay_s", "Transit delay"), int(polls),
-                          parse_code_names(self._codes_text.get("1.0", "end")))
+                          parse_code_names(self._codes_text.get("1.0", "end")),
+                          flow_source=self._analysis["flow_source"].get() or FLOW_AUTO,
+                          flow_fallback=self._analysis["flow_fallback"].get() or FLOW_INLET,
+                          current_source=self._analysis["current_source"].get(),
+                          averaging_window_s=window,
+                          fe_gases=parse_gas_list(self._analysis["fe_gases"].get()),
+                          co2_inlet_ids=tuple(key for key, variable in self._co2_inlets.items() if variable.get()))
 
     def apply_changes(self) -> bool:
         device_id = self._device_var.get()

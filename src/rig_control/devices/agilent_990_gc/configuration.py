@@ -10,7 +10,7 @@ is needed, and every record stores a hash of it as ``settings_version``.
 
 import hashlib
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from pathlib import Path
 
@@ -24,6 +24,8 @@ CONNECTION_TYPE = "modbus_tcp"
 DEFAULT_HOST = "192.168.100.100"
 DEFAULT_PORT = 502
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
+#: Flow source choices besides a device ID.
+FLOW_AUTO, FLOW_INLET, FLOW_NONE = "auto", "inlet", "none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +93,22 @@ class GcSettings:
     confirmation_polls: int = 3
     code_names: dict[str, dict[int, str]] = field(default_factory=dict)
     version: str = "defaults"
+    # -- Faradaic efficiency and carbon balance (see analysis.py) ---------------
+    #: Flow the GC fractions are multiplied by: FLOW_AUTO (the outlet BPR, else
+    #: an outlet meter), FLOW_INLET (sum of the CO2 inlet MFCs) or a device ID.
+    flow_source: str = "auto"
+    #: Used when the flow source has no reading near the sample time:
+    #: FLOW_INLET, FLOW_NONE or a device ID.
+    flow_fallback: str = "inlet"
+    #: Supply whose current is used; empty = the current source chosen for
+    #: excess flow (Operation), else the first supply.
+    current_source: str = ""
+    #: Flow and current are averaged over this trailing window ending at the sample time.
+    averaging_window_s: float = 10.0
+    #: Labels counted in total FE.
+    fe_gases: tuple[str, ...] = ("H2", "CO")
+    #: MFCs feeding CO2, the carbon-balance basis; empty = every MFC.
+    co2_inlet_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("method_run_time_s", "transit_delay_s"):
@@ -107,6 +125,18 @@ class GcSettings:
         labels = [slot.label.casefold() for slot in self.slots if slot.enabled]
         if len(set(labels)) != len(labels):
             raise ValueError("Enabled peak slots need different labels")
+        if not isfinite(self.averaging_window_s) or not 0 < self.averaging_window_s <= 600:
+            raise ValueError("The averaging window must be more than 0 s and at most 600 s")
+        for name in ("flow_source", "flow_fallback", "current_source"):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f"{name} must be text")
+        if not self.flow_source.strip():
+            raise ValueError("flow_source cannot be empty (use 'auto', 'inlet' or a device ID)")
+        if self.flow_fallback == FLOW_AUTO:
+            raise ValueError("flow_fallback must be 'inlet', 'none' or a device ID")
+        object.__setattr__(self, "fe_gases", tuple(str(g).strip() for g in self.fe_gases if str(g).strip()))
+        object.__setattr__(self, "co2_inlet_ids",
+                           tuple(str(g).strip() for g in self.co2_inlet_ids if str(g).strip()))
 
     def slot(self, channel: int, peak_number: int) -> PeakSlot | None:
         return next((s for s in self.slots if (s.channel, s.peak_number) == (channel, peak_number)), None)
@@ -121,6 +151,9 @@ class GcSettings:
                       for s in self.slots],
             "code_names": {table: {str(code): name for code, name in names.items()}
                            for table, names in self.code_names.items()},
+            "analysis": {"flow_source": self.flow_source, "flow_fallback": self.flow_fallback,
+                         "current_source": self.current_source, "averaging_window_s": self.averaging_window_s,
+                         "fe_gases": list(self.fe_gases), "co2_inlet_ids": list(self.co2_inlet_ids)},
         }
 
 
@@ -128,19 +161,29 @@ def default_settings_path(device_id: str) -> Path:
     return settings_directory() / "gc" / f"{device_id}.toml"
 
 
-def load_settings(path: str | Path, *, create: bool = True) -> GcSettings:
+def load_settings(path: str | Path, *, create: bool = True, defaults: GcSettings | None = None) -> GcSettings:
     """Read the GC settings file, writing the defaults first if it is missing."""
     path = Path(path)
     if not path.exists():
         if not create:
-            return GcSettings()
-        write_default_settings(path)
+            return defaults or GcSettings()
+        write_default_settings(path, defaults)
     raw = path.read_bytes()
     try:
         document = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ValueError(f"GC settings file {path} is not valid TOML: {error}") from None
     return settings_from_document(document, hashlib.sha256(raw).hexdigest()[:12])
+
+
+def simulation_defaults(profile: RigProfile, runtime: float) -> GcSettings:
+    """Initial units for synthetic peaks only, shared by Settings and the driver."""
+    inlets = tuple(role.device_id for role in profile.enabled_roles
+                   if role.device_id in {"wet_co2_mfc", "dry_co2_mfc"}
+                   and role.capability is DeviceCapability.MASS_FLOW_CONTROLLER)
+    slots = tuple(replace(slot, amount_unit="ppm") if slot.label in {"H2", "CO", "CH4", "CO2"} else slot
+                  for slot in DEFAULT_SLOTS)
+    return GcSettings(method_run_time_s=runtime, slots=slots, co2_inlet_ids=inlets)
 
 
 def settings_from_document(document: dict, version: str) -> GcSettings:
@@ -158,6 +201,11 @@ def settings_from_document(document: dict, version: str) -> GcSettings:
     codes = {}
     for table, names in document.get("codes", {}).items():
         codes[str(table)] = {int(code): str(name) for code, name in names.items()}
+    analysis = document.get("analysis", {})
+    defaults = GcSettings()
+    for name in ("fe_gases", "co2_inlet_ids"):
+        if not isinstance(analysis.get(name, []), list):
+            raise ValueError(f"{name} must be a list, e.g. [\"H2\", \"CO\"]")
     return GcSettings(
         tuple(slots) if slots else DEFAULT_SLOTS,
         float(general.get("method_run_time_s", 0.0)),
@@ -165,6 +213,12 @@ def settings_from_document(document: dict, version: str) -> GcSettings:
         float(general.get("transit_delay_s", 0.0)),
         int(general.get("confirmation_polls", 3)),
         codes, version,
+        flow_source=str(analysis.get("flow_source", defaults.flow_source)),
+        flow_fallback=str(analysis.get("flow_fallback", defaults.flow_fallback)),
+        current_source=str(analysis.get("current_source", defaults.current_source)),
+        averaging_window_s=float(analysis.get("averaging_window_s", defaults.averaging_window_s)),
+        fe_gases=tuple(analysis.get("fe_gases", defaults.fe_gases)),
+        co2_inlet_ids=tuple(analysis.get("co2_inlet_ids", defaults.co2_inlet_ids)),
     )
 
 
@@ -188,6 +242,22 @@ def settings_to_toml(settings: GcSettings) -> str:
         "# Unchanged polls before a run's results are confirmed.",
         f"confirmation_polls = {settings.confirmation_polls}",
         "",
+        "[analysis]",
+        "# Faradaic efficiency and carbon balance, calculated for each confirmed run.",
+        "# Flow the GC fractions are multiplied by: \"auto\" (outlet BPR, else an outlet",
+        "# flow meter), \"inlet\" (sum of the CO2 inlet MFCs) or a device ID.",
+        f"flow_source = {_toml_text(settings.flow_source)}",
+        "# Used when the flow source has no reading at the sample time: \"inlet\", \"none\" or a device ID.",
+        f"flow_fallback = {_toml_text(settings.flow_fallback)}",
+        "# Supply whose current is used; empty = the excess-flow current source.",
+        f"current_source = {_toml_text(settings.current_source)}",
+        "# Flow and current are averaged over this many seconds ending at the sample time.",
+        f"averaging_window_s = {settings.averaging_window_s:g}",
+        "# Peak labels counted in total FE.",
+        "fe_gases = [" + ", ".join(_toml_text(g) for g in settings.fe_gases) + "]",
+        "# MFCs feeding CO2 (carbon-balance basis); empty = every MFC.",
+        "co2_inlet_ids = [" + ", ".join(_toml_text(g) for g in settings.co2_inlet_ids) + "]",
+        "",
         "# One [[slots]] per peak-table position. rt_window_s = [min, max] enables",
         "# the retention-time check; leave it out to skip the check.",
     ]
@@ -204,11 +274,11 @@ def settings_to_toml(settings: GcSettings) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_default_settings(path: str | Path) -> None:
+def write_default_settings(path: str | Path, defaults: GcSettings | None = None) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".toml.tmp")
-    temporary.write_text(settings_to_toml(GcSettings()), encoding="utf-8")
+    temporary.write_text(settings_to_toml(defaults or GcSettings()), encoding="utf-8")
     replace_atomically(temporary, path)
 
 

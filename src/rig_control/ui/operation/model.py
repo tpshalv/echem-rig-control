@@ -40,7 +40,7 @@ from rig_control.devices.manager import DeviceManager
 from rig_control.experiment_recording import ExperimentRecorder
 from rig_control.flow.indicator import SOURCE as EXCESS_FLOW_SOURCE, STATE_EXCESS, STATE_EXCESS_AND_FE
 from rig_control.devices.atlas_ezo_hum.driver import AtlasEzoHum
-from rig_control.devices.agilent_990_gc.driver import Agilent990Gc
+from rig_control.devices.agilent_990_gc.driver import LIVE_CHANNELS, Agilent990Gc
 from rig_control.devices.sensirion_sht45.driver import SensirionSht45
 from rig_control.devices.linear_calibration import Calibration
 from rig_control.instrument_settings.calibration import (
@@ -193,8 +193,6 @@ class _ChannelHistory:
         except (TypeError, ValueError):
             return  # Not something a graph can draw.
         timestamp = row.timestamp.timestamp()
-        if self._raw and timestamp < self._raw.times[-1]:
-            return  # Keep both stores time-ordered for bisection.
         self._identity = (row.device_id, row.channel, row.unit)
         if self._first_time is None:
             self._first_time = timestamp
@@ -203,6 +201,20 @@ class _ChannelHistory:
         if quality is None:
             quality = self._quality_codes[row.quality] = len(self._qualities)
             self._qualities.append(row.quality)
+
+        if self._raw and timestamp < self._raw.times[-1]:
+            # GC results arrive after the run but are deliberately timestamped
+            # at injection. Keep those sparse analytical points in the trace.
+            index = bisect_left(self._raw.times, timestamp)
+            self._raw.times.insert(index, timestamp)
+            self._raw.values.insert(index, value)
+            self._raw.qualities.insert(index, quality)
+            run_index = bisect_left(self._run.times, timestamp)
+            self._run.times.insert(run_index, timestamp)
+            self._run.values.insert(run_index, value)
+            self._run.qualities.insert(run_index, quality)
+            self._first_time = min(self._first_time, timestamp)
+            return
 
         self._raw.append(timestamp, value, quality)
         self._trim_raw()
@@ -565,6 +577,10 @@ class OperationViewModel:
         return self._experiment_recorder.is_recording
 
     @property
+    def waiting_for_gc(self) -> bool:
+        return self._experiment_recorder.stop_time is not None
+
+    @property
     def events(self) -> tuple[Event, ...]:
         return tuple(self._events)
 
@@ -585,7 +601,7 @@ class OperationViewModel:
             self._system_for_device(device_id)
             for device_id in self._device_manager.device_ids
         }
-        preferred = ("Electrical", "Thermal", "Gas flow", "Fluid handling", "Other")
+        preferred = ("Electrical", "Thermal", "Gas flow", "Fluid handling", "GC", "Other")
         return tuple(
             sorted(
                 systems,
@@ -605,6 +621,8 @@ class OperationViewModel:
                 continue  # The area was cleared; the last density no longer means anything.
             device = (self._device_manager.get(reading.device_id)
                       if reading.device_id in self._device_manager.device_ids else None)
+            if isinstance(device, Agilent990Gc) and reading.channel in LIVE_CHANNELS:
+                continue  # Instrument diagnostics live in the GC popout.
             writable = (
                 isinstance(device, MassFlowController)
                 and reading.channel == "setpoint"
@@ -994,9 +1012,9 @@ class OperationViewModel:
 
     def _expected_measurements(self, device_id: str, device: object) -> tuple[tuple[str, str, str], ...]:
         if isinstance(device, Agilent990Gc):
-            return (("instrument_state", "GC state (code)", ""), ("running_time", "Run time", "s"),
-                    ("cabinet_temperature", "Cabinet temperature", "degC"),
-                    ("overall_alarm", "Overall alarm", ""))
+            return (("total_fe", "Total FE (GC)", "%"), ("spc", "Single-pass conversion (GC)", "%"),
+                    ("carbon_accounted", "Carbon accounted (GC)", "%"),
+                    ("co2_depletion", "CO2 depletion (GC)", "%"))
         if isinstance(device, TemperatureProbe):
             return tuple((channel, self._labelled_channel_name(device_id, channel), "degC")
                          for channel in device.channels)
@@ -1045,6 +1063,8 @@ class OperationViewModel:
             role = self._profile.get_role(device_id)
         except KeyError:
             return "Other"
+        if role.capability is DeviceCapability.GAS_CHROMATOGRAPH:
+            return "GC"
         if role.system is not None:
             return role.system.strip()
         capability = role.capability
@@ -1071,11 +1091,15 @@ class OperationViewModel:
             return "Gas flow"
         if capability is DeviceCapability.PERISTALTIC_PUMP:
             return "Fluid handling"
-        if capability is DeviceCapability.GAS_CHROMATOGRAPH:
-            return "Analysis"
         return "Other"
 
     def _labelled_channel_name(self, device_id: str, channel: str) -> str:
+        if channel in {"h2_fe", "co_fe"}:
+            try:
+                if isinstance(self._device_manager.get(device_id), Agilent990Gc):
+                    return f"{channel.split('_')[0].upper()} FE (GC)"
+            except KeyError:
+                pass
         if self._profile is not None:
             try:
                 label = self._profile.get_role(device_id).channel_labels.get(channel)
@@ -1104,6 +1128,11 @@ class OperationViewModel:
             "co_fe": "Rough CO FE",
             "indicator_state": "Excess flow state",
         }
+        gas, _, metric = channel.partition("_")
+        if gas in {"h2", "co", "co2", "ch4", "h2o", "c2h4", "c2h6", "c3h6", "c3h8"} and channel not in names:
+            title = {"rt": "RT", "fe": "FE", "amount": "concentration", "spc": "SPC",
+                     "percent_of_co2_in": "% of CO₂ in"}.get(metric, metric.replace("_", " "))
+            return f"{gas.upper()} {title}"
         return names.get(channel, channel.replace("_", " ").capitalize())
 
     def measurement_history(
@@ -1785,6 +1814,12 @@ class OperationViewModel:
 
             count += 1
             successful_ids: set[str] = set()
+            gc_ids = {r.device_id for r in batch.measurements if r.channel == "run_number"}
+            if gc_ids:
+                current = {(r.device_id, r.channel) for r in batch.measurements}
+                for key in tuple(self._measurements):
+                    if key[0] in gc_ids and key not in current:
+                        del self._measurements[key]
             for record in batch.measurements:
                 measurement = record.measurement
                 key = (record.device_id, record.channel)
@@ -1796,6 +1831,9 @@ class OperationViewModel:
                     quality=measurement.quality.value,
                     timestamp=measurement.timestamp,
                 )
+                if record.device_id in gc_ids and self._measurements.get(key) == row:
+                    successful_ids.add(record.device_id)
+                    continue
                 self._measurements[key] = row
                 history = self._measurement_histories.setdefault(
                     key,
@@ -1856,7 +1894,7 @@ class OperationViewModel:
                 failures.append("Leak check did not stop; safe state requested.")
         if self.recipe_runner is not None and self.recipe_runner.is_running:
             self.recipe_runner.stop()
-            if self.recipe_runner.join(10.0) is None:
+            if self.recipe_runner.join(10.0) is None and not self._experiment_recorder.is_finalising:
                 failures.append("Recipe did not stop within 10 seconds.")
         for device_id in self._device_manager.device_ids:
             device = self._device_manager.get(device_id)
@@ -1865,7 +1903,7 @@ class OperationViewModel:
                     self._control_service.execute(EnterDeviceSafeState(device_id))
                 except Exception as error:
                     failures.append(f"Could not stop heating {device_id}: {error}")
-        if self.is_recording:
+        if self.is_recording and not self.waiting_for_gc:
             try:
                 self._experiment_recorder.stop()
             except Exception as error:

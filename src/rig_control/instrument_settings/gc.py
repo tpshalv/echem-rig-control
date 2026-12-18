@@ -13,13 +13,13 @@ from pathlib import Path
 
 from rig_control.atomic_replace import replace_atomically
 from rig_control.devices.agilent_990_gc.configuration import (
-    DRIVER, GcSettings, configuration_from_profile, load_settings, settings_to_toml,
+    DRIVER, GcSettings, configuration_from_profile, load_settings, settings_to_toml, simulation_defaults,
 )
 from rig_control.devices.agilent_990_gc.driver import Agilent990Gc
 from rig_control.devices.manager import DeviceManager
 from rig_control.instrument_settings.common import InstrumentSettingResult
 from rig_control.models import Event, EventSink
-from rig_control.rig_profile import RigProfile
+from rig_control.rig_profile import DeviceCapability, RigProfile
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +32,16 @@ class GcSettingsView:
     settings: GcSettings
 
 
+@dataclass(frozen=True, slots=True)
+class GcInstrumentChoices:
+    """Rig instruments the FE and carbon-balance settings can name."""
+
+    #: (device ID, "BPR" or "flow meter"), BPRs first: the order 'auto' tries.
+    outlets: tuple[tuple[str, str], ...]
+    inlets: tuple[str, ...]
+    supplies: tuple[str, ...]
+
+
 class GcSettingsService:
     def __init__(self, manager: DeviceManager, profile: RigProfile, *, event_sink: EventSink | None = None,
                  is_recording: Callable[[], bool] = lambda: False) -> None:
@@ -41,11 +51,26 @@ class GcSettingsService:
     def device_ids(self) -> tuple[str, ...]:
         return tuple(role.device_id for role in self._profile.enabled_roles if role.driver == DRIVER)
 
+    def instrument_choices(self) -> GcInstrumentChoices:
+        roles = self._profile.enabled_roles
+
+        def ids(*capabilities: DeviceCapability) -> tuple[str, ...]:
+            return tuple(r.device_id for c in capabilities for r in roles if r.capability is c)
+
+        return GcInstrumentChoices(
+            tuple((key, "BPR") for key in ids(DeviceCapability.BACK_PRESSURE_CONTROLLER))
+            + tuple((key, "flow meter") for key in ids(DeviceCapability.MASS_FLOW_METER)),
+            ids(DeviceCapability.MASS_FLOW_CONTROLLER),
+            ids(DeviceCapability.DC_POWER_SUPPLY, DeviceCapability.POTENTIOSTAT))
+
     def read(self, device_id: str) -> GcSettingsView:
         role = self._profile.get_role(device_id)
         configuration = configuration_from_profile(self._profile, device_id)
         path = configuration.resolved_settings_path
-        settings = load_settings(path)
+        defaults = None
+        if role.backend.value == "simulated":
+            defaults = simulation_defaults(self._profile, float(role.settings.get("simulated_run_time_s", 60.0)))
+        settings = load_settings(path, defaults=defaults)
         connection = ("simulated" if role.backend.value == "simulated"
                       else f"Modbus TCP {configuration.host}:{configuration.port}, read only")
         return GcSettingsView(device_id, role.friendly_name, path, connection,

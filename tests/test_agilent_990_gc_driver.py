@@ -134,6 +134,8 @@ def test_a_run_is_saved_once_confirmed_with_results_channels(tmp_path) -> None:
     run_folder = tmp_path / "run"
     recording = {"on": False}
     gc = make_gc(SimulatedInputRegisters(simulator.registers, MAP), tmp_path, clock,
+                 settings=GcSettings(slots=(PeakSlot(1, 1, "H2", amount_unit="ppm"),
+                                            PeakSlot(1, 2, "CO", amount_unit="ppm"))),
                  recording=lambda: run_folder if recording["on"] else None)
     gc.connect()
     recording["on"] = True
@@ -148,7 +150,8 @@ def test_a_run_is_saved_once_confirmed_with_results_channels(tmp_path) -> None:
     results = with_results[0]
     assert results["run_number"].value == 96
     assert results["h2_amount"].value == pytest.approx(1500.0)
-    assert results["co_detected"].value == 0 and "co_amount" not in results
+    assert results["co_detected"].value == 0 and results["co_amount"].value == 0
+    assert results["co_height"].value == results["co_area"].value == 0 and "co_rt" not in results
     assert "ch1_spare_4_amount" not in results  # Disabled slots are left out
     run_records = read_latest_records(run_folder / "gc" / "gc-runs.jsonl", include_transient=True)
     assert [r["status"] for r in run_records] == ["transient", "confirmed"]

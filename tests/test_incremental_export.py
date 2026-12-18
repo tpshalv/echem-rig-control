@@ -287,3 +287,33 @@ def test_runs_recorded_before_export_units_keep_their_instrument_units(tmp_path)
     header, first = rows(tmp_path)[:2]
     cells = dict(zip(header, first))
     assert float(cells["supply.current [A]"]) == 0.25 and float(cells["mfc.mass_flow [SLPM]"]) == 0.2
+
+
+def test_late_injections_rewrite_only_recent_csv_rows(tmp_path, monkeypatch):
+    from rig_control.data import incremental_export
+
+    exporter = prepare(tmp_path)
+    records = [record(i, i) for i in range(610)] + [record(0, 10, "co_fe")]
+    append(tmp_path, records)
+    exporter.update()
+    before = exporter.path.read_bytes()
+    original = IncrementalCsvExporter.rows
+    starts = []
+
+    def check_tail(self, *args, **kwargs):
+        starts.append(kwargs["after"])
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(IncrementalCsvExporter, "rows", check_tail)
+    monkeypatch.setattr(incremental_export, "replace_atomically",
+                        lambda *_: pytest.fail("Unexpected full rebuild"))
+    for index in (492, 505, 525):
+        late = [record(index, 20 + index, "co_fe")]
+        append(tmp_path, late)
+        records.extend(late)
+        IncrementalCsvExporter(tmp_path).update()
+    exporter.update(final=True)
+    assert all(after >= START.timestamp() + 470 for after in starts)
+    assert exporter.path.read_bytes().startswith(before[:5000])
+    headers, expected = build_wide_rows(records)
+    assert rows(tmp_path) == [headers, *[[str(cell) for cell in row] for row in expected]]

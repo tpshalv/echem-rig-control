@@ -396,3 +396,45 @@ def test_note_box_takes_the_time_when_typing_starts(root, tmp_path, monkeypatch)
     finally:
         window.cancel_updates()
         model.stop_monitoring()
+
+
+def test_operation_add_note_button_saves_to_run_and_excel(root, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+    from rig_control.ui.common.theme_v2 import apply_v2_theme
+    from rig_control.ui.operation.window_v2 import OperationWindowV2
+
+    apply_v2_theme(root)
+    model, _ = make_model(tmp_path)
+    window = OperationWindowV2(root, model, profile_name="test", default_output_directory=str(tmp_path))
+    from rig_control.ui.operation.annotation_dialog import AnnotationDialog
+
+    dialogs = []
+
+    def open_editor(parent, **kwargs):
+        dialogs.append(AnnotationDialog(parent, **kwargs))
+
+    monkeypatch.setattr("rig_control.ui.operation.window.AnnotationDialog", open_editor)
+    try:
+        start(model, tmp_path)
+        window._update_display()
+        folder = model.experiment_directory
+        window._note_entry.insert(0, "First note")
+        window._note_button.invoke()
+        assert "First note" in window.note_list_text()
+        assert [note.text for note in read_annotations(folder)] == ["First note"]
+        window._note_kind.set("QC flag")
+        window._note_button.invoke()
+        assert len(dialogs) == 1
+        assert dialogs[0]._kind.get() == "qc_flag"
+        dialogs[0]._text.insert("1.0", "Loose fitting")
+        dialogs[0]._save()
+        assert "Loose fitting" in window.note_list_text()
+        assert model.stop_recording().succeeded
+        workbook = load_workbook(folder / f"{folder.name}.xlsx", read_only=True)
+        try:
+            assert [r[2] for r in list(workbook["Notes"].values)[1:]] == ["First note", "Loose fitting"]
+        finally:
+            workbook.close()
+    finally:
+        window.cancel_updates()
+        model.shutdown()

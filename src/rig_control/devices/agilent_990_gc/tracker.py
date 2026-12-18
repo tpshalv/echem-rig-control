@@ -78,6 +78,8 @@ class GcRunRecord:
     injection_time_pc: datetime | None = None
     gc_pc_clock_offset_s: float | None = None
     clock_offset_source: str = "none"
+    #: FE and carbon balance, added by the driver once the record is final.
+    analysis: dict[str, Any] | None = None
 
     @property
     def run_number(self) -> int | None:
@@ -139,6 +141,7 @@ class GcRunRecord:
             "raw_registers_hex": snap.raw_hex,
             "map_name": snap.register_map.name, "map_sha256": snap.register_map.sha256,
             "settings_version": self.settings.version,
+            "analysis": self.analysis,
         }
 
 

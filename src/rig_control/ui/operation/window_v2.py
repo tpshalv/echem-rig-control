@@ -24,7 +24,7 @@ from rig_control.ui.common.theme_v2 import (
 from rig_control.ui.operation.compact_layout import (
     OVERVIEW_LINES, needs_attention, system_layout,
 )
-from rig_control.ui.operation.compact_panels import QuantityGrid, ScrollArea
+from rig_control.ui.operation.compact_panels import GcTabPanel, QuantityGrid, ScrollArea
 from rig_control.ui.operation.model import OperationChannelRow
 from rig_control.ui.operation.trend_window import TrendWindow
 from rig_control.ui.operation.window import OperationWindow
@@ -105,7 +105,9 @@ class OperationWindowV2(OperationWindow):
                 self._grids[system] = {}
                 self._overview_area = scroll.inner
             else:
-                grid = QuantityGrid(scroll.inner, on_edit=self._edit_row, on_trend=self._open_trend)
+                grid = (GcTabPanel(scroll.inner, on_trend=self._open_trend)
+                        if system == "GC" else
+                        QuantityGrid(scroll.inner, on_edit=self._edit_row, on_trend=self._open_trend))
                 grid.grid(row=0, column=0, sticky="new", padx=6, pady=4)
                 self._grids[system] = grid
 
@@ -218,9 +220,17 @@ class OperationWindowV2(OperationWindow):
         for column, button in enumerate(self._electrolyser_buttons, start=1):
             button.grid(row=0, column=column, padx=(4, 0))
 
-        section(2, "Saves to")
+        field(run, 2, "Active area (cm²)")
+        self._entries["active_area"] = ttk.Entry(run, width=12)
+        self._entries["active_area"].grid(row=2, column=1, sticky="w", pady=2)
+        self._area_status = ttk.Label(run, text="", style="Muted.Card.TLabel")
+        self._area_status.grid(row=2, column=2, sticky="w", padx=(8, 0), pady=2)
+        self._entries["active_area"].bind("<Return>", self._active_area_edited)
+        self._entries["active_area"].bind("<FocusOut>", self._active_area_edited)
+
+        section(3, "Saves to")
         saves = ttk.Frame(panel, style="Plain.Card.TFrame")
-        saves.grid(row=3, column=0, sticky="ew")
+        saves.grid(row=4, column=0, sticky="ew")
         saves.columnconfigure(0, weight=1)
         self._id_preview = ttk.Label(saves, style="Card.TLabel", wraplength=300, justify="left")
         self._id_preview.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
@@ -237,7 +247,7 @@ class OperationWindowV2(OperationWindow):
         self._entries["output"].bind("<FocusOut>", lambda _event: self._output_edited())
 
         actions = ttk.Frame(panel, style="Plain.Card.TFrame")
-        actions.grid(row=4, column=0, sticky="ew", pady=(14, 0))
+        actions.grid(row=5, column=0, sticky="ew", pady=(14, 0))
         actions.columnconfigure(1, weight=1)
         self._record_button = ttk.Button(actions, text="Start recording", style="Accent.TButton",
                                          command=self._toggle_recording)
@@ -245,9 +255,9 @@ class OperationWindowV2(OperationWindow):
         self._recording_status = tk.Label(actions, font=BOLD_FONT, padx=8, pady=1)
         self._recording_status.grid(row=0, column=1, sticky="w", padx=(8, 0))
 
-        section(5, "Notes during the run", top=14)
+        section(6, "Notes during the run", top=14)
         notes = ttk.Frame(panel, style="Plain.Card.TFrame")
-        notes.grid(row=6, column=0, sticky="ew")
+        notes.grid(row=7, column=0, sticky="ew")
         notes.columnconfigure(0, weight=1)
         self._create_note_box(notes, row=0)
         _onto_card(notes)
@@ -256,9 +266,9 @@ class OperationWindowV2(OperationWindow):
                                      height=8)
         self._recent_notes.tag_configure("time", foreground=ACCENT)
 
-        ttk.Separator(panel).grid(row=7, column=0, sticky="ew", pady=(14, 8))
+        ttk.Separator(panel).grid(row=8, column=0, sticky="ew", pady=(14, 8))
         more = ttk.Frame(panel, style="Plain.Card.TFrame")
-        more.grid(row=8, column=0, sticky="ew")
+        more.grid(row=9, column=0, sticky="ew")
         self._export_button = ttk.Button(more, text="Export Excel…", style="Small.TButton",
                                          command=self._export_excel)
         self._export_button.pack(side="left")
@@ -273,7 +283,7 @@ class OperationWindowV2(OperationWindow):
         ttk.Label(panel, style="Caption.Card.TLabel", wraplength=300, justify="left", text=(
             "Every new reading is saved once. Measurement intervals are set per "
             "device in Device Setup."
-        )).grid(row=9, column=0, sticky="w", pady=(8, 0))
+        )).grid(row=10, column=0, sticky="w", pady=(8, 0))
 
     # --- display ---
 
@@ -324,7 +334,9 @@ class OperationWindowV2(OperationWindow):
     def _refresh_recording_pill(self) -> None:
         recording = self._view_model.is_recording
         finalising = getattr(self, "_recording_finalising", False)
-        if recording:
+        if getattr(self._view_model, "waiting_for_gc", False):
+            text, foreground, background = "Finishing GC…", NOTICE_TEXT, NOTICE_SOFT
+        elif recording:
             text, foreground, background = "● Recording", ERROR, DANGER_SOFT
         elif finalising:
             text, foreground, background = "Writing exports…", NOTICE_TEXT, NOTICE_SOFT
@@ -345,7 +357,10 @@ class OperationWindowV2(OperationWindow):
             if system == _OVERVIEW:
                 continue
             system_rows = by_system.get(system, [])
-            grid.show(system_layout(system_rows))  # type: ignore[union-attr]
+            if system == "GC":
+                grid.show(tuple(system_rows))  # type: ignore[union-attr]
+            else:
+                grid.show(system_layout(system_rows))  # type: ignore[union-attr]
             self._mark_tab(system, needs_attention(system_rows))
         self._refresh_overview(by_system)
         self._mark_tab(_OVERVIEW, needs_attention(rows))

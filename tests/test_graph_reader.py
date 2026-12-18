@@ -221,3 +221,33 @@ def test_trend_popup_reader_is_always_on_and_only_reads_the_screen(root) -> None
     chart._reader._on_motion(SimpleNamespace(x=mapping.left + 10, y=mapping.top + 10))
     assert chart._canvas.itemcget(chart._reader._text, "state") == "normal"
     assert chart._canvas.itemcget(chart._reader._dot, "state") == "hidden"
+
+
+def test_dashboard_note_click_opens_editor_and_keeps_follow_live(root, monkeypatch):
+    opened = []
+    panel = make_panel(root, monkeypatch, opened)
+    root.deiconify()
+    root.update()
+    press(panel, "note")
+    frame = panel._renderer.mapping
+    panel._canvas.event_generate("<ButtonPress-1>", x=int((frame.left + frame.right) / 2),
+                                 y=int(frame.top + 10))
+    root.update()
+    assert len(opened) == 1
+    assert opened[0]["title"] == "Add note"
+    assert panel._follow_live.get() and panel._pan_origin is None
+
+
+def test_dashboard_explains_why_a_note_cannot_be_added(root, monkeypatch):
+    opened = []
+    panel = make_panel(root, monkeypatch, opened)
+    model = panel._annotations._view_model
+    model.is_recording = False
+    press(panel, "note")
+    assert "Start recording" in panel._mode_hint.cget("text")
+    model.is_recording = True
+    model.run_started_at = NOW - timedelta(seconds=2)
+    frame = panel._renderer.mapping
+    panel._notes._on_click(SimpleNamespace(x=(frame.left + frame.right) / 2, y=frame.top + 5))
+    assert "before this recording" in panel._mode_hint.cget("text")
+    assert not opened

@@ -183,3 +183,59 @@ def test_clicking_a_setting_asks_to_edit_it_and_a_stale_reading_turns_red(root):
     root.update()
     assert edits == [("n2", "setpoint")]
     assert str(widgets.value.cget("foreground")) == ERROR
+
+
+def test_gc_results_are_separate_from_diagnostics_and_clear_missing_cells(root):
+    from rig_control.ui.operation.compact_panels import GcTabPanel, _species_title
+    opened = []
+    panel = GcTabPanel(root, on_trend=opened.append)
+    panel.pack()
+    panel.show(())
+    panel.show((row("gc", "total_fe", None, "%", read=False),))
+    rows = [row("gc", "run_number", 21), row("gc", "co_detected", 0),
+            row("gc", "ch4_amount", 42, "ppm"), row("gc", "co_amount", 0, "ppm"),
+            row("gc", "h2_rt", 33, "s"), row("gc", "total_fe", 30, "%"),
+            row("gc", "ch1_column_temperature", 80, "degC")]
+    panel.show(tuple(rows))
+    grid = panel._grids["gc"]
+    assert "Injection 21" in grid._header.cget("text")
+    assert _species_title("ch4") == "CH4"
+    assert grid._cells["co", "detected"].cget("text") == "No"
+    assert grid._cells["co", "amount"].cget("text") == "0"
+    assert grid._cells["co", "rt"].cget("text") == "—"
+    assert grid._cells["Summary", "total_fe"].cget("text") == "30%"
+    grid._trend(grid._cells["Summary", "total_fe"])
+    assert opened == [("gc", "total_fe")]
+    assert not any("column" in key for key in grid._cells)
+    panel.show(tuple(rows))
+    panel.show(tuple(rows + [row("gc2", "run_number", 8), row("gc2", "co_amount", 13, "ppm")]))
+    assert panel._grids["gc2"]._cells["co", "amount"].cget("text") == "13"
+
+
+def test_gc_popout_shows_split_without_fe_and_overflow_at_fixed_scale(root):
+    from types import SimpleNamespace
+    from rig_control.devices.agilent_990_gc.driver import GcStatus
+    from rig_control.ui.operation.gc_window import GcStatusWindow, _COLOURS, _draw_fe_bars
+
+    gases = {"H2": {"mole_fraction": .003}, "CO": {"mole_fraction": .001}}
+    status = GcStatus(latest_confirmed={"analysis": {"gases": gases}, "run_number": 1})
+    device = SimpleNamespace(device_id="gc", status_snapshot=lambda now: status,
+                             finalize_summary=lambda: ("No active recording",))
+    viewer = GcStatusWindow(root, lambda: (device,))
+    viewer.window.withdraw()
+    panel = viewer._panels["gc"]
+    assert "Display error" not in panel["labels"]["connection"].cget("text")
+    bars = panel["bars"]
+    rectangles = [item for item in bars.find_all() if bars.type(item) == "rectangle"]
+    co, h2 = rectangles[-2:]
+    assert bars.itemcget(co, "fill") == _COLOURS["co"]
+    assert bars.itemcget(h2, "fill") == _COLOURS["h2"]
+    left, _, mid, _ = bars.coords(co)
+    right = bars.coords(h2)[2]
+    assert (mid - left) / (right - left) == pytest.approx(0.25)
+    gases["CO"]["fe_percent"] = 123
+    _draw_fe_bars(bars, {"gases": gases})
+    assert any("123.0% ↑" in bars.itemcget(i, "text") for i in bars.find_all() if bars.type(i) == "text")
+    viewer._write_summary("gc")
+    assert panel["feedback"].cget("text") == "No active recording"
+    viewer.window.destroy()

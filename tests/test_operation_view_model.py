@@ -933,3 +933,25 @@ def test_recorded_channel_choices_are_saved_per_profile(tmp_path) -> None:
     assert load_policy(model.recording_policy_path).mode(*choice.key) == OFF
     assert model.recording_choices()[0].mode == OFF
     model.shutdown()
+
+
+def test_gc_snapshot_drops_missing_results_and_does_not_repeat_history():
+    from queue import Queue
+    manager = DeviceManager()
+    service = SimpleNamespace(results=Queue())
+    model = OperationViewModel(manager, service, ExperimentRecorder(), RigControlService(manager),
+                               profile_id="test")
+    for number in (1, 1, 2, 2):
+        stamp = datetime(2026, 12, 15, 12, number, tzinfo=UTC)
+        values = {"run_number": number, "co_detected": int(number == 1),
+                  "co_amount": 800 if number == 1 else 0}
+        if number == 1:
+            values.update(co_rt=15, co_fe=8.41)
+        records = tuple(MeasurementRecord("gc", name, Measurement(value, "", stamp))
+                        for name, value in values.items())
+        service.results.put(PollingBatch(stamp, stamp, records, (), ()))
+        model.collect_polling_results()
+    latest = {item.channel: item.value for item in model.measurement_rows()}
+    assert latest == {"run_number": 2, "co_detected": 0, "co_amount": 0}
+    assert [item.value for item in model.measurement_history("gc", "co_amount")] == [800, 0]
+    assert len(model.measurement_history("gc", "co_fe")) == 1

@@ -17,18 +17,20 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import RLock
 from time import monotonic
 from typing import Any
 
 from rig_control.devices.agilent_990_gc import codes
+from rig_control.devices.agilent_990_gc.analysis import co_h2_split, concentration_ppm
 from rig_control.devices.agilent_990_gc.configuration import GcConfiguration, GcSettings, load_settings
 from rig_control.devices.agilent_990_gc.modbus import InputRegisterSource
 from rig_control.devices.agilent_990_gc.register_map import RegisterMap, load_register_map
 from rig_control.devices.agilent_990_gc.snapshot import GcSnapshot
 from rig_control.devices.agilent_990_gc.store import GcDataStore
 from rig_control.devices.agilent_990_gc.tracker import (
-    CONFIRMED, GcEvent, GcRunRecord, RunTracker, TrackerUpdate,
+    CONFIRMED, PRESENT_AT_STARTUP, GcEvent, GcRunRecord, RunTracker, TrackerUpdate,
 )
 from rig_control.devices.base import Device
 from rig_control.devices.measurement_source import DeviceMeasurement, MeasurementSource
@@ -36,7 +38,7 @@ from rig_control.models import DeviceStatus, Event, EventSeverity, EventSink, Me
 
 
 CONNECTED, STALE, DISCONNECTED, NOT_STARTED = "connected", "stale", "disconnected", "not started"
-RECENT_EVENTS = 50
+RECENT_EVENTS = 200
 
 #: Live channels: (channel, parameter, analytical channel, unit).
 _LIVE_CHANNELS = (
@@ -56,9 +58,43 @@ _LIVE_CHANNELS = (
 )
 
 
+LIVE_CHANNELS = frozenset(row[0] for row in _LIVE_CHANNELS)
+
+
 def channel_name(label: str) -> str:
     """'Composite (air)' -> 'composite_air', for result channel names."""
+    label = label.translate(str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789"))
     return re.sub(r"[^0-9a-z]+", "_", label.casefold()).strip("_") or "peak"
+
+
+def analysis_channels(analysis: dict[str, Any] | None) -> list[tuple[str, float, str]]:
+    """(channel, value, unit) of a run's FE and carbon balance that could be calculated."""
+    if not analysis or "gases" not in analysis:
+        return []
+    found = []
+    for label, gas in analysis["gases"].items():
+        if gas.get("fe_percent") is not None:
+            found.append((f"{channel_name(label)}_fe", gas["fe_percent"], "%"))
+    if analysis.get("total_fe_percent") is not None:
+        found.append(("total_fe", analysis["total_fe_percent"], "%"))
+    split = co_h2_split(analysis)
+    if split is not None:
+        co, h2 = split
+        found.extend((("co_normalized", co, "%"), ("h2_normalized", h2, "%")))
+        if h2 > 0:
+            found.append(("co_h2_ratio", co / h2, "ratio"))
+    balance = analysis.get("carbon_balance") or {}
+    for label, gas in balance.get("gases", {}).items():
+        if gas.get("percent_of_co2_in") is not None:
+            found.append((f"{channel_name(label)}_percent_of_co2_in", gas["percent_of_co2_in"], "%"))
+        if gas.get("spc_percent") is not None:
+            found.append((f"{channel_name(label)}_spc", gas["spc_percent"], "%"))
+    for key, channel in (("single_pass_conversion_percent", "spc"), ("co2_depletion_percent", "co2_depletion"),
+                         ("carbon_accounted_percent", "carbon_accounted"),
+                         ("outlet_to_inlet_flow_percent", "outlet_to_inlet_flow")):
+        if balance.get(key) is not None:
+            found.append((channel, balance[key], "%"))
+    return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +153,8 @@ class Agilent990Gc(Device, MeasurementSource):
         self._status_snapshot = GcStatus(source=source.describe())
         self._last_snapshot: GcSnapshot | None = None
         self._never_connected = True
+        #: (peak rows, sample time, settings) -> FE and carbon balance; set by the session.
+        self._analysis: Callable[[list[dict[str, Any]], datetime | None, GcSettings], dict[str, Any]] | None = None
 
     # -- Device -----------------------------------------------------------
 
@@ -141,6 +179,11 @@ class Agilent990Gc(Device, MeasurementSource):
         with self._lock:
             self._store = store
             self._describe_to_store()
+
+    def attach_analysis(self, analysis) -> None:
+        """FE and carbon balance from the rig's flow and current, added to final records."""
+        with self._lock:
+            self._analysis = analysis
 
     def recording_summary(self) -> dict[str, Any]:
         """Map and settings in use, frozen into a recording's metadata."""
@@ -184,6 +227,20 @@ class Agilent990Gc(Device, MeasurementSource):
                 self._source.close()
                 self._status = DeviceStatus.DISCONNECTED
                 self._publish_status()
+
+    def finalize_summary(self, directory: Path | None = None) -> tuple[str, ...]:
+        """Write the active run summary on demand, normally when recording stops."""
+        if self._store is None:
+            return ("GC storage is unavailable",)
+        return tuple(self._store.write_summary(directory))
+
+    def pending_timeout_s(self, status: GcStatus) -> float:
+        """Bound the wait for the current method and stable result polls."""
+        remaining = 0.0
+        if status.live.get("instrument_state") == codes.RUNNING_STATE or status.live.get("running_time_s"):
+            remaining = max(0, (status.method_run_time_s or 180) - (status.live.get("running_time_s") or 0))
+        polls = self._settings.confirmation_polls if self._settings else 3
+        return min(300.0, remaining + (polls + 3) * self._poll_interval + 5.0)
 
     # -- polling ------------------------------------------------------------
 
@@ -246,7 +303,21 @@ class Agilent990Gc(Device, MeasurementSource):
         self._publish_status()
         return self._measurements(snapshot, [r for r in update.records if r.status == CONFIRMED])
 
+    def _analyse(self, records: list[GcRunRecord]) -> None:
+        if self._analysis is None:
+            return
+        for record in records:
+            if record.status not in (CONFIRMED, PRESENT_AT_STARTUP) or record.analysis is not None:
+                continue
+            try:
+                record.analysis = self._analysis(record.peak_rows(), record.sample_time_pc, record.settings)
+            except Exception as error:  # noqa: BLE001 - the raw record is still saved
+                record.analysis = {"error": f"{type(error).__name__}: {error}"}
+                self._notify(Event(self.device_id, f"GC run {record.run_number}: FE/carbon balance failed: "
+                                   f"{record.analysis['error']}", EventSeverity.WARNING))
+
     def _save(self, update: TrackerUpdate) -> None:
+        self._analyse(update.records)
         for event in update.events:
             self._emit(event, store=False)
         if self._store is not None:
@@ -280,15 +351,26 @@ class Agilent990Gc(Device, MeasurementSource):
         for record in confirmed[-1:]:
             # Results appear once, when the run is confirmed: one row per run in
             # the shared journal. The GC run files carry the injection time.
-            readings.append(DeviceMeasurement("run_number", Measurement(float(record.run_number or 0), "", at)))
+            # Analytical values are indexed by injection time.  Live instrument
+            # state above remains indexed by the time it was read.
+            result_at = record.injection_time_pc or record.sample_time_pc or at
+            readings.append(DeviceMeasurement("run_number", Measurement(float(record.run_number or 0), "", result_at)))
             for row in record.peak_rows():
                 if not row["enabled"]:
                     continue
                 name = channel_name(row["label"])
-                readings.append(DeviceMeasurement(f"{name}_detected", Measurement(float(row["detected"]), "", at)))
-                if row["detected"] and row["amount"] is not None:
-                    readings.append(DeviceMeasurement(f"{name}_amount",
-                                                      Measurement(row["amount"], row["amount_units"], at)))
+                readings.append(DeviceMeasurement(f"{name}_detected", Measurement(float(row["detected"]), "", result_at)))
+                for metric, unit in (("area", "GC area units"), ("height", "counts"), ("rt", "s")):
+                    value = row.get("rt_s" if metric == "rt" else metric)
+                    if not row["detected"] and metric != "rt":
+                        value = 0.0
+                    if value is not None:
+                        readings.append(DeviceMeasurement(f"{name}_{metric}", Measurement(float(value), unit, result_at)))
+                ppm = concentration_ppm(row)
+                if ppm is not None:
+                    readings.append(DeviceMeasurement(f"{name}_amount", Measurement(ppm, "ppm", result_at)))
+            readings.extend(DeviceMeasurement(channel, Measurement(value, unit, result_at))
+                            for channel, value, unit in analysis_channels(record.analysis))
         return tuple(readings)
 
     # -- configuration --------------------------------------------------------

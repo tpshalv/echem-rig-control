@@ -30,7 +30,7 @@ from rig_control.ui.common.theme import (
     ERROR_TEXT, INFO_TEXT, MUTED_TEXT, SECTION_FONT, SUCCESS_BACKGROUND, SUCCESS_TEXT, TITLE_FONT,
     WARNING_BACKGROUND, WARNING_TEXT,
 )
-from rig_control.ui.operation.annotation_dialog import RunReviewDialog
+from rig_control.ui.operation.annotation_dialog import AnnotationDialog, RunReviewDialog, time_context
 from rig_control.ui.operation.annotation_ui import AnnotationHub
 from rig_control.ui.manual_control.types import DEFAULT_WIRING_CURRENT_CEILING_AMPS
 from rig_control.ui.operation.model import (
@@ -83,6 +83,9 @@ class OperationWindow:
         self._run_notes = ""
         self._id_preview_text = ""
         self._view_model = view_model
+        self._build_area_cm2: float | None = None
+        self._area_override = False
+        self._area_syncing = False
         self._event_sink = event_sink
         self._refresh_failed = False
         self._after_id: str | None = None
@@ -117,7 +120,8 @@ class OperationWindow:
         self._pending_close: Callable[[tuple[str, ...]], None] | None = None
         self._updates_cancelled = False
         self._note_started_at: datetime | None = None
-        self._displayed_annotations: tuple = ()
+        self._displayed_annotations: tuple | None = None
+        self._note_recording = False
         self._review_export_directory = None
         self._annotation_hub = AnnotationHub(
             root, view_model,
@@ -335,6 +339,17 @@ class OperationWindow:
         )
         for column, button in enumerate(self._electrolyser_buttons):
             button.grid(row=0, column=column, padx=(0, 2))
+        ttk.Label(recording, text="Active area (cm²):").grid(
+            row=2, column=0, sticky="w", pady=2
+        )
+        area_frame = ttk.Frame(recording)
+        area_frame.grid(row=2, column=1, columnspan=2, sticky="ew", pady=2)
+        self._entries["active_area"] = ttk.Entry(area_frame, width=12)
+        self._entries["active_area"].pack(side="left")
+        self._area_status = ttk.Label(area_frame, text="", foreground=MUTED_TEXT)
+        self._area_status.pack(side="left", padx=(8, 0))
+        self._entries["active_area"].bind("<Return>", self._active_area_edited)
+        self._entries["active_area"].bind("<FocusOut>", self._active_area_edited)
         ttk.Label(recording, text="Run ID:").grid(
             row=4, column=0, sticky="w", pady=2
         )
@@ -413,8 +428,54 @@ class OperationWindow:
         except ValueError:
             self._view_model.cell_area.set(None)
             self._set_status(f"Electrolyser {text} has an invalid active area; edit its build details.")
+        self._build_area_cm2 = self._parse_build_area(area)
+        self._area_override = False
+        self._show_active_area()
         self._update_display()
         self._refresh_id_preview()
+
+    @staticmethod
+    def _parse_build_area(text: str) -> float | None:
+        try:
+            return parse_area(text)
+        except ValueError:
+            return None
+
+    def _show_active_area(self, *, sync_entry: bool = True) -> None:
+        entry = getattr(self, "_entries", {}).get("active_area")
+        if entry is None:
+            return
+        value = self._view_model.cell_area.cm2
+        if sync_entry:
+            self._area_syncing = True
+            try:
+                entry.delete(0, "end")
+                if value is not None:
+                    entry.insert(0, f"{value:g}")
+            finally:
+                self._area_syncing = False
+        if hasattr(self, "_area_status"):
+            self._area_status.configure(text="runtime override" if self._area_override
+                                         else "from build" if self._build_area_cm2 is not None
+                                         else "not set")
+
+    def _active_area_edited(self, _event=None):
+        if self._area_syncing or self._view_model.is_recording:
+            return "break"
+        entry = self._entries.get("active_area")
+        if entry is None:
+            return "break"
+        try:
+            value = parse_area(entry.get())
+            self._view_model.cell_area.set(value)
+        except (ValueError, RuntimeError) as error:
+            self._set_status(str(error))
+            self._show_active_area(sync_entry=False)
+            return "break"
+        self._area_override = value != self._build_area_cm2
+        self._show_active_area()
+        self._update_display()
+        return "break"
 
     def _output_directory(self) -> str:
         """The output folder as a full path: blank or a bare name never
@@ -517,7 +578,7 @@ class OperationWindow:
         if self._view_model.is_recording:
             self._note_entry.focus_set()
         else:
-            self._set_status("Start recording to add notes; notes are saved with the run.")
+            self._set_status("Start recording to save notes with the run.")
         return "break"
 
     def _note_key_pressed(self, event: tk.Event) -> None:
@@ -541,22 +602,34 @@ class OperationWindow:
         return "break"
 
     def _add_typed_note(self) -> str:
-        text = self._note_entry.get().strip()
-        if not text:
+        if not self._view_model.is_recording or getattr(self._view_model, "waiting_for_gc", False):
+            self._set_status("Start recording to save notes with the run.")
             return "break"
-        result = self._view_model.add_annotation(
-            self._note_kind_values[self._note_kind.get()],
-            text,
-            self._note_started_at or datetime.now(UTC),
-        )
+        text = self._note_entry.get().strip()
+        kind = self._note_kind_values[self._note_kind.get()]
+        if text:
+            self._save_typed_note(kind, text, self._note_started_at or datetime.now(UTC))
+        else:
+            # The button also works as a shortcut to the full note editor.
+            timestamp = datetime.now(UTC)
+
+            def done(result: tuple[str, str] | None) -> None:
+                if result is not None:
+                    self._save_typed_note(*result, timestamp)
+
+            AnnotationDialog(self._root, title="Add note", context=time_context(timestamp),
+                             kind=kind, on_done=done)
+        return "break"
+
+    def _save_typed_note(self, kind: str, text: str, timestamp: datetime) -> None:
+        result = self._view_model.add_annotation(kind, text, timestamp)
         self._set_status(result.summary)
         if not result.succeeded:
             messagebox.showerror("Note not saved", result.summary, parent=self._root)
-            return "break"
+            return
         self._clear_note()
         self._note_kind.set(ANNOTATION_KIND_LABELS["lab_note"])
         self._annotations_changed()
-        return "break"
 
     def _annotations_changed(self) -> None:
         self._show_recent_notes()
@@ -567,8 +640,10 @@ class OperationWindow:
 
     def _show_recent_notes(self) -> None:
         notes = tuple(getattr(self._view_model, "annotations", ()))
-        if notes == self._displayed_annotations:
+        recording = self._view_model.is_recording
+        if notes == self._displayed_annotations and recording == self._note_recording:
             return
+        self._note_recording = recording
         self._displayed_annotations = notes
         newest_first = sorted(notes, key=lambda note: note.created_at, reverse=True)
         self._set_note_lines(tuple(
@@ -582,7 +657,8 @@ class OperationWindow:
         box.configure(state="normal")
         box.delete("1.0", "end")
         if not lines:
-            box.insert("end", "Notes: Ctrl+N to type one, or double-click a graph.")
+            box.insert("end", "Type a note and press Enter, or click Add note to open the editor."
+                       if self._view_model.is_recording else "Start recording to add notes to this run.")
         for index, (time_text, text) in enumerate(lines):
             if index:
                 box.insert("end", "\n")
@@ -895,7 +971,7 @@ class OperationWindow:
         """
         self._recording_finalising = True
         self._set_status(
-            "Recording stopped — writing final CSV/Excel exports "
+            "Finishing any pending GC results and writing CSV/Excel exports "
             "(can take a few minutes for long runs)…"
         )
         self._update_display()
@@ -1043,9 +1119,11 @@ class OperationWindow:
 
     def _dashboard_signals(self) -> tuple[DashboardSignal, ...]:
         signals = []
+        gc_ids = {gc.device_id for gc in self._view_model.gas_chromatographs()}
         rows = {row.key: row for row in self._view_model.channel_rows()}
         for reading in self._view_model.measurement_rows():
-            if reading.channel in {"output_enabled", "regulation_mode"}:
+            if reading.channel in {"output_enabled", "regulation_mode"} or (
+                    reading.device_id == "excess_flow" and reading.channel in {"h2_fe", "co_fe"}):
                 continue  # These states are shown in the table and exports.
             row = rows.get((reading.device_id, reading.channel))
             label = (
@@ -1073,6 +1151,8 @@ class OperationWindow:
                 group = "Electrical"
             else:
                 group = "All"
+            if reading.device_id in gc_ids:
+                group = "GC"
             signals.append(
                 DashboardSignal(
                     reading.device_id,
@@ -1718,9 +1798,10 @@ class OperationWindow:
             text="Stop monitoring" if monitoring else "Start monitoring"
         )
         self._show_monitoring_state(monitoring)
-        if hasattr(self, "_entries") and "area" in self._entries:
+        if hasattr(self, "_entries") and "active_area" in self._entries:
             # One area per run, so density and its recorded area always agree.
-            self._entries["area"].configure(state="disabled" if recording else "normal")
+            self._entries["active_area"].configure(state="disabled" if recording else "normal")
+            self._show_active_area(sync_entry=False)
         if hasattr(self, "_electrolyser_buttons"):
             self._entries["electrolyser"].configure(
                 state="disabled" if recording else "readonly"
@@ -1728,22 +1809,24 @@ class OperationWindow:
             for button in self._electrolyser_buttons:
                 button.configure(state="disabled" if recording else "normal")
         finalising = getattr(self, "_recording_finalising", False)
+        waiting = getattr(self._view_model, "waiting_for_gc", False)
         self._record_button.configure(
-            text="Stop recording" if recording
+            text="Finishing GC…" if waiting else "Stop recording" if recording
             else "Writing exports…" if finalising
             else "Start recording",
-            state="disabled" if finalising else "normal",
+            state="disabled" if finalising or waiting else "normal",
         )
         self._recording_status.configure(
-            text="RECORDING" if recording
+            text="Finishing GC…" if waiting else "RECORDING" if recording
             else "Writing final exports…" if finalising
             else "Not recording"
         )
         if hasattr(self, "_note_entry"):
-            note_state = "normal" if recording else "disabled"
+            can_note = recording and not waiting
+            note_state = "normal" if can_note else "disabled"
             self._note_entry.configure(state=note_state)
             self._note_button.configure(state=note_state)
-            self._note_kind.configure(state="readonly" if recording else "disabled")
+            self._note_kind.configure(state="readonly" if can_note else "disabled")
             self._review_button.configure(state="disabled" if recording else "normal")
             self._show_recent_notes()
         if refresh_trends:

@@ -100,3 +100,20 @@ enabled = true
 [devices.settings]
 initial_value = 0.0
 unit = "Pa"
+
+[[devices]]
+device_id = "gas_chromatograph"
+friendly_name = "Simulated Agilent 990 GC"
+capability = "gas_chromatograph"
+driver = "agilent_990_gc"
+backend = "simulated"
+required = false
+enabled = true
+poll_interval_seconds = 1.0
+
+[devices.settings]
+wmod_path = "tests/captures/agilent_990_gc/GC_Modbus_v1.wmod"
+settings_path = "experiments/gc-demo-settings.toml"
+archive_directory = "experiments/gc-demo-archive"
+simulated_run_time_s = 8.0
+simulated_cycle_s = 12.0

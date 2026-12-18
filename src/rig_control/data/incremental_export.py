@@ -2,8 +2,9 @@
 
 The journals remain authoritative. This rebuildable SQLite cache bounds memory,
 remembers the journal byte offset, and permits Excel to read a consistent snapshot
-while recording continues. A new signal or a late correction to an exported bin
-requires a streamed CSV rebuild; ordinary updates only append completed rows.
+while recording continues. Ordinary updates append completed rows. A delayed
+injection rewrites the affected tail from a recent byte offset. A new signal
+requires a streamed rebuild because it changes the CSV header.
 Operator notes can be added for earlier times, edited or deleted, so any change
 to the notes journal also rebuilds the CSV. Notes are rare, so this stays cheap.
 """
@@ -174,7 +175,6 @@ class IncrementalCsvExporter:
                 or state.get("column_order") != COLUMN_ORDER
                 or not self.path.exists()
                 or self.path.stat().st_size != state.get("csv_size")
-                or (previous is not None and dirty is not None and dirty <= previous)
                 or state.get("annotations_size", 0) != notes_size
             )
             signals = self.signals(connection)
@@ -183,27 +183,51 @@ class IncrementalCsvExporter:
             self._units = export_units(metadata)
             self._policy = RecordingPolicy.from_metadata(metadata)
             headers = self.headers(signals, metadata)
+            # Each checkpoint ends on a complete CSV record, even with quoted
+            # multiline notes. Only reuse offsets from a matching schema/file.
+            checkpoints = state.get("checkpoints", [])
+            resume = None
+            if not rebuild and previous is not None and dirty is not None and dirty <= previous:
+                checkpoints = [point for point in checkpoints if point[0] < dirty]
+                if checkpoints:
+                    previous, resume = checkpoints[-1]
+                else:
+                    rebuild = True
+
+            def write_rows(stream, after):
+                writer = csv.writer(stream)
+                for index, row in enumerate(self.rows(connection, signals, after=after,
+                                                      through=through, notes=notes), 1):
+                    writer.writerow(row)
+                    if index % 120 == 0:
+                        stamp = datetime.fromisoformat(row[0]).timestamp()
+                        checkpoints.append((round(stamp / self.bin_seconds), stream.tell()))
+                stream.flush()
+                os.fsync(stream.fileno())
+                if through is not None and (not checkpoints or checkpoints[-1][0] != through):
+                    checkpoints.append((through, stream.tell()))
+
             if rebuild:
+                checkpoints = []
                 temporary = self.path.with_suffix(".csv.tmp")
                 with temporary.open("w", encoding="utf-8-sig", newline="") as stream:
-                    writer = csv.writer(stream)
-                    writer.writerow(headers)
-                    writer.writerows(
-                        self.rows(connection, signals, through=through, notes=notes)
-                    )
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                    csv.writer(stream).writerow(headers)
+                    write_rows(stream, None)
                 replace_atomically(temporary, self.path)
             elif through is not None and (previous is None or through > previous):
-                with self.path.open("a", encoding="utf-8", newline="") as stream:
-                    csv.writer(stream).writerows(self.rows(
-                        connection, signals, after=previous, through=through,
-                        notes=notes,
-                    ))
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                if resume is None:
+                    with self.path.open("a", encoding="utf-8", newline="") as stream:
+                        write_rows(stream, previous)
+                else:
+                    # The journal and dirty marker are already committed. A
+                    # partial write forces recovery on the next update.
+                    with self.path.open("r+", encoding="utf-8", newline="") as stream:
+                        stream.seek(resume)
+                        write_rows(stream, previous)
+                        stream.truncate()
+                        os.fsync(stream.fileno())
             self._save(connection, through=through, dirty=None, schema_changed=False,
-                       column_order=COLUMN_ORDER,
+                       column_order=COLUMN_ORDER, checkpoints=checkpoints[-128:],
                        csv_size=self.path.stat().st_size, annotations_size=notes_size)
             connection.commit()
         return self.path

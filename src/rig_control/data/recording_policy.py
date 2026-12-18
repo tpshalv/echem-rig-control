@@ -54,6 +54,8 @@ class RecordingPolicy:
     heartbeat_seconds: float = HEARTBEAT_SECONDS
 
     def mode(self, device_id: str, channel: str) -> str:
+        if device_id == "excess_flow" and channel.casefold() in {"h2_fe", "co_fe"}:
+            return OFF
         chosen = self.overrides.get(device_id, {}).get(channel)
         return chosen if chosen in MODES else default_mode(channel)
 
